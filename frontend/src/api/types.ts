@@ -33,12 +33,24 @@ export interface Config {
   brightness_schedule_status?: 'daytime' | 'dimmed' | 'off' | 'custom' | null
 }
 
-export type NodeSyncStatus = 'pending' | 'offline' | 'synced'
+export type NodeSyncStatus = 'pending' | 'offline' | 'synced' | 'outdated'
+
+export interface NodeDrift {
+  outdated: boolean
+  controller_version: string | null
+  node_version: string | null
+  version_mismatch: boolean
+  missing_runtimes: string[]
+  unsupported_apps: string[]
+  missing_capabilities: string[]
+  reason: string | null
+}
 
 export interface NowPlaying {
   app: string | null
   is_live: boolean
   node_sync?: NodeSyncStatus
+  node_drift?: NodeDrift | null
 }
 
 export interface BrightnessSchedule {
@@ -84,7 +96,16 @@ export interface Health {
   status: string
   issues?: string[]
   unhealthy_apps?: UnhealthyAppSummary[]
-  player?: { name: string; status: NodeSyncStatus }
+  player?: {
+    name: string
+    status: NodeSyncStatus
+    code_version?: string | null
+    controller_version?: string | null
+    unsupported_apps?: string[]
+    missing_runtimes?: string[]
+    missing_capabilities?: string[]
+    reason?: string | null
+  }
   m4?: {
     connected?: boolean
     port?: string

@@ -185,9 +185,21 @@ onUnmounted(() => {
           </div>
 
           <div class="grid gap-2 font-mono text-[10px] uppercase tracking-[0.16em]">
-            <div v-if="health?.player" class="flex items-center justify-between gap-2 rounded border border-[#24121c] px-2 py-1.5">
+            <div
+              v-if="health?.player"
+              class="flex items-center justify-between gap-2 rounded border border-[#24121c] px-2 py-1.5"
+              :title="health.player.reason ?? undefined"
+            >
               <span class="text-dim">{{ health.player.name }}</span>
-              <span class="truncate text-gold">{{ health.player.status }}</span>
+              <span
+                class="truncate"
+                :class="health.player.status === 'outdated' ? 'text-[#f0a552]' : 'text-gold'"
+              >
+                {{ health.player.status }}
+                <template v-if="health.player.code_version">
+                  · {{ health.player.code_version }}
+                </template>
+              </span>
             </div>
             <div v-else-if="health?.m4" class="flex items-center justify-between rounded border border-[#24121c] px-2 py-1.5">
               <span class="text-dim">M4</span>

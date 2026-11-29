@@ -2,7 +2,10 @@
 
 import hashlib
 import logging
+import os
 import ssl
+import subprocess
+from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
@@ -15,12 +18,15 @@ from phoenix.db import AppDatabase, DeviceDatabase
 from phoenix.models import (
     AppConfig, BrightnessSchedule, DisplaySettings, brightness_schedule_for, display_settings_from_json,
 )
-from phoenix.paths import is_valid_identifier, output_path, show_now_file
+from phoenix.paths import PACKAGE_DIR, REPO_DIR, is_valid_identifier, output_path, show_now_file
 from phoenix.settings import Settings
 
 NODE_PATH = "/api/display-node"
 MAX_FRAME_BYTES = 32 * 1024 * 1024
 NODE_TIMEOUT = httpx.Timeout(connect=4.0, read=15.0, write=30.0, pool=4.0)
+LEGACY_LIVE_RUNTIMES: frozenset[str] = frozenset({"live_audio", "live_nowplaying"})
+NODE_CAPABILITIES: tuple[str, ...] = ("single_app",)
+_FINGERPRINT_SKIP_DIRS = frozenset({"__pycache__", "outputs", "data", "logs"})
 _NODE_APP_HEALTH_FIELDS = {
     "skip_when_unhealthy",
     "health_status",
@@ -29,6 +35,52 @@ _NODE_APP_HEALTH_FIELDS = {
     "health_checked_at",
 }
 logger = logging.getLogger(__name__)
+
+
+@lru_cache(maxsize=1)
+def package_fingerprint() -> str:
+    """Deterministic short hash of Phoenix's Python source tree."""
+    digest = hashlib.sha256()
+    root = PACKAGE_DIR
+    files: list[tuple[str, Path]] = []
+    for path in root.rglob("*.py"):
+        rel = path.relative_to(root)
+        if any(part in _FINGERPRINT_SKIP_DIRS or part.startswith("._") for part in rel.parts):
+            continue
+        files.append((rel.as_posix(), path))
+    for rel_posix, path in sorted(files):
+        digest.update(rel_posix.encode())
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+        digest.update(b"\0")
+    return digest.hexdigest()[:12]
+
+
+@lru_cache(maxsize=1)
+def code_version() -> str:
+    """Return a short revision identifier for this Phoenix installation."""
+    env_ver = os.environ.get("PHOENIX_CODE_VERSION", "").strip()
+    if env_ver:
+        return env_ver[:40]
+    version_file = PACKAGE_DIR / "VERSION"
+    if version_file.is_file():
+        file_ver = version_file.read_text(encoding="utf-8", errors="ignore").strip()
+        if file_ver:
+            return file_ver[:40]
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(REPO_DIR), "rev-parse", "--short=12", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+        sha = proc.stdout.strip()
+        if proc.returncode == 0 and sha:
+            return sha[:40]
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return f"src-{package_fingerprint()}"
 
 
 class NodeCommand(BaseModel):
@@ -64,6 +116,88 @@ class NodeStatus(BaseModel):
     revision: str | None = None
     now_playing: str | None = None
     frames: dict[str, str] = Field(default_factory=dict)
+    code_version: str | None = None
+    code_fingerprint: str | None = None
+    supported_runtimes: list[str] | None = None
+    capabilities: list[str] | None = None
+
+
+class NodeDrift(BaseModel):
+    outdated: bool = False
+    controller_version: str | None = None
+    node_version: str | None = None
+    version_mismatch: bool = False
+    missing_runtimes: list[str] = Field(default_factory=list)
+    unsupported_apps: list[str] = Field(default_factory=list)
+    missing_capabilities: list[str] = Field(default_factory=list)
+    reason: str | None = None
+
+
+def evaluate_node_drift(
+    report: NodeStatus | None,
+    state: NodeState | None,
+    *,
+    controller_version: str | None = None,
+    controller_fingerprint: str | None = None,
+) -> NodeDrift | None:
+    """Compare a paired node's advertised capabilities/version against what the controller expects."""
+    if report is None:
+        return None
+    ctrl_ver = controller_version if controller_version is not None else code_version()
+    ctrl_fp = controller_fingerprint if controller_fingerprint is not None else package_fingerprint()
+    reported_runtimes = (
+        set(report.supported_runtimes) if report.supported_runtimes is not None else set(LEGACY_LIVE_RUNTIMES)
+    )
+    reported_caps = set(report.capabilities) if report.capabilities is not None else set()
+
+    missing_by_runtime: dict[str, list[str]] = {}
+    unsupported_apps: set[str] = set()
+    missing_capabilities: list[str] = []
+
+    if state is not None:
+        requested = state.show_now.name if state.show_now else None
+        for app in state.apps:
+            if not (app.enabled or app.name == requested):
+                continue
+            if app.runtime.startswith("live_") and app.runtime not in reported_runtimes:
+                missing_by_runtime.setdefault(app.runtime, []).append(app.name)
+                unsupported_apps.add(app.name)
+        if (state.layout_mode == "single" or state.single_app is not None) and "single_app" not in reported_caps:
+            missing_capabilities.append("single_app")
+
+    legacy_node = report.code_fingerprint is None and report.code_version is None
+    if report.code_fingerprint is not None and ctrl_fp is not None:
+        version_mismatch = report.code_fingerprint != ctrl_fp
+    elif legacy_node:
+        version_mismatch = True
+    else:
+        version_mismatch = bool(ctrl_ver and report.code_version != ctrl_ver)
+
+    parts: list[str] = []
+    for runtime in sorted(missing_by_runtime):
+        app_list = ", ".join(sorted(missing_by_runtime[runtime]))
+        parts.append(f"missing {runtime} ({app_list})")
+    for cap in missing_capabilities:
+        parts.append(f"missing {cap} support")
+    if version_mismatch:
+        if legacy_node:
+            parts.append(f"legacy player (controller {ctrl_ver})")
+        else:
+            node_label = report.code_version or report.code_fingerprint or "unknown"
+            parts.append(f"version {node_label} != {ctrl_ver}")
+
+    missing_runtimes = sorted(missing_by_runtime)
+    outdated = bool(missing_runtimes or missing_capabilities or version_mismatch)
+    return NodeDrift(
+        outdated=outdated,
+        controller_version=ctrl_ver,
+        node_version=report.code_version or report.code_fingerprint,
+        version_mismatch=version_mismatch,
+        missing_runtimes=missing_runtimes,
+        unsupported_apps=sorted(unsupported_apps),
+        missing_capabilities=missing_capabilities,
+        reason="; ".join(parts) if parts else None,
+    )
 
 
 def valid_name(name: str) -> bool:
@@ -151,15 +285,25 @@ class NodePublisher:
     def __init__(self, settings: Settings):
         self.settings = settings
         self.report: NodeStatus | None = None
+        self._last_state: NodeState | None = None
         self.pending = True
         self._wake = Event()
         self._stop = Event()
 
     @property
+    def drift(self) -> NodeDrift | None:
+        return evaluate_node_drift(self.report, self._last_state)
+
+    @property
     def sync_status(self) -> str:
         if self.report is None:
             return "offline"
-        return "pending" if self.pending or self._wake.is_set() else "synced"
+        if self.pending or self._wake.is_set():
+            return "pending"
+        drift = self.drift
+        if drift and drift.outdated:
+            return "outdated"
+        return "synced"
 
     def notify(self) -> None:
         self._wake.set()
@@ -176,6 +320,7 @@ class NodePublisher:
         response.raise_for_status()
         self.report = NodeStatus.model_validate(response.json())
         state = build_state(self.settings.node_device)
+        self._last_state = state
         self.pending = self.report.revision != state.revision() or any(
             self.report.frames.get(name) != version for name, version in state.frames.items()
         )

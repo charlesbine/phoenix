@@ -348,13 +348,20 @@ def test_health_check_does_not_run_privileged_commands(client, monkeypatch):
 
 def test_controller_health_reports_paired_player_instead_of_local_m4(client, monkeypatch):
     from phoenix.db import DeviceDatabase
-    from phoenix.node import NodePublisher, NodeStatus
+    from phoenix.display.manager import SUPPORTED_LIVE_RUNTIMES
+    from phoenix.node import NODE_CAPABILITIES, NodePublisher, NodeStatus, code_version, package_fingerprint
     from phoenix.server import dashboard
     from phoenix.settings import Settings
 
     settings = Settings(_env_file=None, platform="web", node_device="desk", node_url="https://desk.local")
     publisher = NodePublisher(settings)
-    publisher.report = NodeStatus(revision="test")
+    publisher.report = NodeStatus(
+        revision="test",
+        code_version=code_version(),
+        code_fingerprint=package_fingerprint(),
+        supported_runtimes=sorted(SUPPORTED_LIVE_RUNTIMES),
+        capabilities=list(NODE_CAPABILITIES),
+    )
     publisher.pending = False
     DeviceDatabase().create("desk", "Desk", "serial")
     monkeypatch.setattr(dashboard, "get_settings", lambda: settings)

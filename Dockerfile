@@ -29,7 +29,9 @@ COPY frontend/ frontend/
 RUN cd frontend && bun run build
 
 # Copy project
+ARG PHOENIX_CODE_VERSION=""
 COPY phoenix/ phoenix/
+RUN if [ -n "$PHOENIX_CODE_VERSION" ]; then printf '%s\n' "$PHOENIX_CODE_VERSION" > /app/phoenix/VERSION; fi
 
 # Install the project itself
 RUN uv sync --frozen --no-dev --no-group dev --extra audio

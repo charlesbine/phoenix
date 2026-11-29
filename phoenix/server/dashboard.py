@@ -995,9 +995,23 @@ def create_app() -> FastAPI:
             player = get_device_db().get(settings.node_device)
             player_name = player["name"] if player else settings.node_device
             player_status = publisher.sync_status
-            result["player"] = {"name": player_name, "status": player_status}
+            drift = publisher.drift
+            player_info: dict = {"name": player_name, "status": player_status}
+            if player_status == "outdated" and drift is not None:
+                player_info.update({
+                    "code_version": drift.node_version,
+                    "controller_version": drift.controller_version,
+                    "unsupported_apps": drift.unsupported_apps,
+                    "missing_runtimes": drift.missing_runtimes,
+                    "missing_capabilities": drift.missing_capabilities,
+                    "reason": drift.reason,
+                })
+            result["player"] = player_info
             if player_status == "offline":
                 result["issues"].append(f"{player_name} player offline")
+                result["status"] = "degraded"
+            elif player_status == "outdated" and drift and drift.reason:
+                result["issues"].append(f"{player_name} player outdated: {drift.reason}")
                 result["status"] = "degraded"
         elif settings.platform == "serial":
             m4_connected = os.path.exists(settings.serial_port)
@@ -1185,6 +1199,9 @@ def create_app() -> FastAPI:
         result = {"app": current, "is_live": _is_live_app_name(current)}
         if publisher and device == settings.node_device:
             result["node_sync"] = publisher.sync_status
+            drift = publisher.drift
+            if drift and drift.outdated:
+                result["node_drift"] = drift.model_dump()
         return result
 
     # -- Cache proxy --
@@ -1540,6 +1557,9 @@ def create_app() -> FastAPI:
                 }
                 if publisher and device == settings.node_device:
                     payload["node_sync"] = publisher.sync_status
+                    drift = publisher.drift
+                    if drift and drift.outdated:
+                        payload["node_drift"] = drift.model_dump()
                 # change detection ignores the humanized/volatile timestamps
                 sig = json.dumps(
                     {
@@ -1554,6 +1574,7 @@ def create_app() -> FastAPI:
                         "c": payload["config"],
                         "n": payload["now_playing"],
                         "node_sync": payload.get("node_sync"),
+                        "node_drift": payload.get("node_drift"),
                     },
                     default=str,
                     sort_keys=True,
