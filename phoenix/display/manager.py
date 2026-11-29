@@ -44,8 +44,11 @@ AUDIO_SIZE = 64
 AUDIO_BANDS = 24
 
 
+SUPPORTED_LIVE_RUNTIMES: frozenset[str] = frozenset({"live_audio", "live_nowplaying", "live_matrix"})
+
+
 def _is_live_runtime(app: AppConfig) -> bool:
-    return app.runtime in {"live_audio", "live_nowplaying", "live_matrix"}
+    return app.runtime in SUPPORTED_LIVE_RUNTIMES
 
 
 def _config_int(config: dict, key: str, default: int) -> int:

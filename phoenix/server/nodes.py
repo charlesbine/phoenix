@@ -12,7 +12,11 @@ from PIL import Image
 from pydantic import ValidationError
 
 from phoenix.db import DeviceDatabase
-from phoenix.node import MAX_FRAME_BYTES, NODE_PATH, NodeState, NodeStatus, read_node_token, read_text, valid_name, write_text
+from phoenix.display.manager import SUPPORTED_LIVE_RUNTIMES
+from phoenix.node import (
+    MAX_FRAME_BYTES, NODE_CAPABILITIES, NODE_PATH, NodeState, NodeStatus,
+    code_version, package_fingerprint, read_node_token, read_text, valid_name, write_text,
+)
 from phoenix.paths import current_app_file, ensure_dirs, output_path, show_now_file
 from phoenix.settings import Settings
 
@@ -47,8 +51,15 @@ def create_receiver(settings: Settings, db: DeviceDatabase, wake: Event) -> Fast
 
     def report(state: NodeState | None) -> NodeStatus:
         frames = cached_frames()
-        return NodeStatus(revision=state.revision() if state else None, now_playing=read_text(now_playing) or None,
-                          frames={name: version for name, version in frames.items() if output_path(name).is_file()})
+        return NodeStatus(
+            revision=state.revision() if state else None,
+            now_playing=read_text(now_playing) or None,
+            frames={name: version for name, version in frames.items() if output_path(name).is_file()},
+            code_version=code_version(),
+            code_fingerprint=package_fingerprint(),
+            supported_runtimes=sorted(SUPPORTED_LIVE_RUNTIMES),
+            capabilities=list(NODE_CAPABILITIES),
+        )
 
     @app.get(f"{NODE_PATH}/status", response_model=NodeStatus)
     async def status():
@@ -111,8 +122,11 @@ def create_receiver(settings: Settings, db: DeviceDatabase, wake: Event) -> Fast
         if any(frames.get(name) != version or not output_path(name).is_file()
                for name, version in state.frames.items()):
             raise HTTPException(status_code=409, detail="Playback requires an uploaded frame")
-        available = [app if app.runtime or app.name in state.frames
-                     else app.model_copy(update={"active": False}) for app in state.apps]
+        available = [
+            app if (app.runtime in SUPPORTED_LIVE_RUNTIMES) or (not app.runtime and app.name in state.frames)
+            else app.model_copy(update={"active": False})
+            for app in state.apps
+        ]
         db.apply_node_rotation(device_id, state.model_dump(), state.brightness_schedule,
                                available, state.display_settings)
         if state.show_now and (not previous or state.show_now != previous.show_now):

@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { api } from '@/api/client'
-import type { AppItem, Config, Device, NodeSyncStatus } from '@/api/types'
+import type { AppItem, Config, Device, NodeDrift, NodeSyncStatus } from '@/api/types'
 
 interface StatePush {
   apps: AppItem[]
@@ -9,6 +9,7 @@ interface StatePush {
   now_playing: string | null
   now_playing_is_live: boolean
   node_sync?: NodeSyncStatus
+  node_drift?: NodeDrift | null
 }
 
 export const useMatrixStore = defineStore('matrix', () => {
@@ -17,6 +18,7 @@ export const useMatrixStore = defineStore('matrix', () => {
   const nowPlaying = ref<string | null>(null)
   const nowPlayingLive = ref(false)
   const nodeSync = ref<NodeSyncStatus>()
+  const nodeDrift = ref<NodeDrift | null>(null)
   const online = ref(false)
   const error = ref<string | null>(null)
   const tick = ref(0) // cache-busts an explicitly rendered preview
@@ -68,6 +70,7 @@ export const useMatrixStore = defineStore('matrix', () => {
     nowPlaying.value = s.now_playing
     nowPlayingLive.value = s.now_playing_is_live
     nodeSync.value = s.node_sync
+    nodeDrift.value = s.node_drift ?? null
     online.value = true
     error.value = null
     liveTick.value++
@@ -77,7 +80,14 @@ export const useMatrixStore = defineStore('matrix', () => {
     const d = activeDevice.value
     try {
       const [a, c, np] = await Promise.all([api.listApps(d), api.getConfig(d), api.nowPlaying(d)])
-      apply({ apps: a, config: c, now_playing: np.app, now_playing_is_live: np.is_live, node_sync: np.node_sync })
+      apply({
+        apps: a,
+        config: c,
+        now_playing: np.app,
+        now_playing_is_live: np.is_live,
+        node_sync: np.node_sync,
+        node_drift: np.node_drift,
+      })
     } catch (e) {
       online.value = false
       error.value = e instanceof Error ? e.message : String(e)
@@ -198,7 +208,7 @@ export const useMatrixStore = defineStore('matrix', () => {
   }
 
   return {
-    apps, config, nowPlaying, nowPlayingLive, nodeSync, online, error, tick, liveTick, note,
+    apps, config, nowPlaying, nowPlayingLive, nodeSync, nodeDrift, online, error, tick, liveTick, note,
     devices, activeDevice, activeDeviceObj,
     selected, rotation, previewApp, selectedApp, following,
     refresh, connect, disconnect, select, followLive, render,

@@ -105,3 +105,146 @@ def test_publisher_pushes_valid_artwork_and_cached_controls_to_paired_player(tmp
     assert DeviceDatabase(tmp_path / "local.db").get("desk")["brightness"] == 32
     with Image.open(node_outputs / "planet.webp") as cached:
         assert cached.size == (64, 64)
+
+
+def test_receiver_advertises_capabilities_and_deactivates_unknown_live_runtime(tmp_path, monkeypatch):
+    monkeypatch.setattr(db_module, "DB_PATH", tmp_path / "central.db")
+    monkeypatch.setattr(paths, "DATA_DIR", tmp_path / "data")
+    node_outputs = tmp_path / "receiver"
+    node_outputs.mkdir()
+    monkeypatch.setattr(paths, "OUTPUTS_DIR", node_outputs)
+
+    local = DeviceDatabase(tmp_path / "local.db")
+    local.create("desk", "Desk", "serial")
+    token_file = tmp_path / "token"
+    token_file.write_text("t" * 40)
+    settings = Settings(_env_file=None, node_device="desk", node_peer="192.168.1.8", node_token_file=str(token_file))
+    wake = Event()
+    receiver = create_receiver(settings, local, wake)
+    headers = {"Authorization": f"Bearer {token_file.read_text()}"}
+    client = TestClient(receiver, client=("192.168.1.8", 50000), headers=headers)
+
+    status = client.get(f"{NODE_PATH}/status").json()
+    assert status["code_version"]
+    assert status["code_fingerprint"]
+    assert "live_matrix" in status["supported_runtimes"]
+    assert "single_app" in status["capabilities"]
+
+    # An unknown future live runtime must be marked inactive instead of trying to load a missing .webp.
+    from phoenix.models import AppConfig
+    from phoenix.node import NodeState
+
+    state = NodeState(
+        layout_mode="cycle",
+        cycle_interval=10,
+        brightness=64,
+        enabled=True,
+        brightness_schedule=None,
+        apps=[
+            AppConfig(name="matrix_clock", enabled=True, active=True, runtime="live_matrix"),
+            AppConfig(name="future_effect", enabled=True, active=True, runtime="live_future"),
+        ],
+        frames={},
+    )
+    resp = client.put(f"{NODE_PATH}/state", content=state.payload(), headers={"Content-Type": "application/json"})
+    assert resp.status_code == 200
+    local_apps = AppDatabase(local._path)
+    assert local_apps.get("matrix_clock").active is True
+    assert local_apps.get("future_effect").active is False
+
+
+def test_drift_detection_flags_legacy_and_version_mismatched_nodes(tmp_path, monkeypatch):
+    from phoenix.models import AppConfig
+    from phoenix.node import NodeState, NodeStatus, evaluate_node_drift
+
+    state = NodeState(
+        layout_mode="single",
+        cycle_interval=10,
+        brightness=64,
+        enabled=True,
+        brightness_schedule=None,
+        single_app="matrix_clock",
+        apps=[AppConfig(name="matrix_clock", enabled=True, active=True, runtime="live_matrix")],
+        frames={},
+    )
+
+    # Legacy pre-handshake node (Nov 17 style): omits version, runtimes, capabilities.
+    legacy_report = NodeStatus(revision=state.revision(), now_playing="clock", frames={})
+    drift = evaluate_node_drift(legacy_report, state, controller_version="abc1234", controller_fingerprint="deadbeef1234")
+    assert drift is not None and drift.outdated is True
+    assert drift.version_mismatch is True
+    assert drift.missing_runtimes == ["live_matrix"]
+    assert drift.unsupported_apps == ["matrix_clock"]
+    assert drift.missing_capabilities == ["single_app"]
+    assert "missing live_matrix (matrix_clock)" in (drift.reason or "")
+    assert "missing single_app support" in (drift.reason or "")
+    assert "legacy player" in (drift.reason or "")
+
+    # Current-version node with matching fingerprint is NOT outdated even if labels differ.
+    matching_report = NodeStatus(
+        revision=state.revision(),
+        now_playing="matrix_clock",
+        frames={},
+        code_version="src-deadbeef1234",
+        code_fingerprint="deadbeef1234",
+        supported_runtimes=["live_audio", "live_matrix", "live_nowplaying"],
+        capabilities=["single_app"],
+    )
+    ok = evaluate_node_drift(matching_report, state, controller_version="abc1234", controller_fingerprint="deadbeef1234")
+    assert ok is not None and ok.outdated is False
+    assert ok.reason is None
+
+    # Newer/older build with same runtimes still flags version mismatch.
+    stale_report = matching_report.model_copy(update={"code_version": "0123456", "code_fingerprint": "000011112222"})
+    stale = evaluate_node_drift(stale_report, state, controller_version="abc1234", controller_fingerprint="deadbeef1234")
+    assert stale is not None and stale.outdated is True
+    assert stale.version_mismatch is True
+    assert stale.unsupported_apps == []
+    assert "0123456 != abc1234" in (stale.reason or "")
+
+
+def test_dashboard_surfaces_outdated_player_in_health_and_now_playing(tmp_path, monkeypatch):
+    from phoenix.models import AppConfig
+    from phoenix.node import NodeState, NodeStatus
+    from phoenix.server import dashboard
+
+    monkeypatch.setattr(db_module, "DB_PATH", tmp_path / "central.db")
+    monkeypatch.setattr(paths, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(paths, "OUTPUTS_DIR", tmp_path / "outputs")
+    paths.ensure_dirs()
+
+    dev_db = DeviceDatabase()
+    dev_db.create("aurora", "Aurora", "serial")
+    app_db = AppDatabase()
+    app_db.upsert("matrix_clock", runtime="live_matrix", enabled=True)
+    dev_db.set_app("aurora", "matrix_clock")
+
+    settings = Settings(_env_file=None, platform="web", node_device="aurora", node_url="https://aurora.local")
+    publisher = NodePublisher(settings)
+    state = NodeState(
+        layout_mode="cycle",
+        cycle_interval=10,
+        brightness=64,
+        enabled=True,
+        brightness_schedule=None,
+        apps=[AppConfig(name="matrix_clock", enabled=True, active=True, runtime="live_matrix")],
+        frames={},
+    )
+    publisher._last_state = state
+    publisher.report = NodeStatus(revision=state.revision(), now_playing="clock", frames={})
+    publisher.pending = False
+
+    monkeypatch.setattr(dashboard, "get_settings", lambda: settings)
+    monkeypatch.setattr(dashboard, "NodePublisher", lambda _s: publisher)
+    client = TestClient(dashboard.create_app())
+
+    np = client.get("/api/now-playing", params={"device": "aurora"}).json()
+    assert np["node_sync"] == "outdated"
+    assert np["node_drift"]["unsupported_apps"] == ["matrix_clock"]
+    assert np["node_drift"]["missing_runtimes"] == ["live_matrix"]
+
+    health = client.get("/api/status").json()
+    assert health["status"] == "degraded"
+    assert health["player"]["status"] == "outdated"
+    assert health["player"]["unsupported_apps"] == ["matrix_clock"]
+    assert any("Aurora player outdated" in issue and "matrix_clock" in issue for issue in health["issues"])

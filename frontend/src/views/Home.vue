@@ -11,7 +11,7 @@ import AppRow from '@/components/AppRow.vue'
 import AppQuickSettings from '@/components/AppQuickSettings.vue'
 
 const store = useMatrixStore()
-const { rotation, config, nowPlaying, nowPlayingLive, nodeSync, online, tick, liveTick, note, previewApp, selectedApp, following } =
+const { rotation, config, nowPlaying, nowPlayingLive, nodeSync, nodeDrift, online, tick, liveTick, note, previewApp, selectedApp, following } =
   storeToRefs(store)
 
 const showDisabled = ref(false)
@@ -51,6 +51,15 @@ const previewLive = computed(() => {
 const previewTick = computed(() => {
   const revision = previewLive.value ? liveTick.value : selectedApp.value?.last_updated ?? ''
   return `${revision}:${tick.value}`
+})
+const selectedUnsupported = computed(() =>
+  Boolean(selectedApp.value && nodeDrift.value?.unsupported_apps.includes(selectedApp.value.name)),
+)
+const nodeSyncLabel = computed(() => {
+  if (nodeSync.value === 'synced') return 'Player synced'
+  if (nodeSync.value === 'pending') return 'Player update pending'
+  if (nodeSync.value === 'outdated') return 'Player outdated'
+  return 'Player offline · sync on reconnect'
 })
 const healthStatus = computed(() => health.value?.status ?? (healthError.value ? 'offline' : 'checking'))
 const healthIssues = computed(() => health.value?.issues ?? (healthError.value ? [healthError.value] : []))
@@ -155,8 +164,13 @@ onUnmounted(() => {
             <span class="h-2 w-2 rounded-full" :class="online ? 'bg-flame blink' : 'bg-[#7a4a34]'" style="box-shadow: 0 0 9px #ff6a2a"></span>
             live <b class="text-gold">{{ nowPlaying ?? '—' }}</b>
           </span>
-          <span v-if="nodeSync" class="text-muted" role="status">
-            {{ nodeSync === 'synced' ? 'Player synced' : nodeSync === 'pending' ? 'Player update pending' : 'Player offline · sync on reconnect' }}
+          <span
+            v-if="nodeSync"
+            role="status"
+            :class="nodeSync === 'outdated' ? 'text-[#f0a552]' : 'text-muted'"
+            :title="nodeDrift?.reason ?? undefined"
+          >
+            {{ nodeSyncLabel }}
           </span>
           <button v-if="!following" class="text-flame hover:text-gold" @click="store.followLive()">◉ follow live</button>
         </div>
@@ -185,6 +199,28 @@ onUnmounted(() => {
           <button class="ml-auto rounded px-2.5 py-1" :class="selectedApp.enabled ? 'text-flame' : 'text-[#7a4a34]'" @click="store.toggle(selectedApp)">
             {{ selectedApp.enabled ? 'enabled' : 'disabled' }}
           </button>
+        </div>
+
+        <div
+          v-if="nodeDrift?.outdated"
+          role="status"
+          class="mt-3 rounded border border-[#9a5c22] bg-[#1b1109] p-3 font-mono text-xs"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2 text-[10px] uppercase tracking-[0.16em]">
+            <span class="text-[#f0a552]">▲ Player out of date</span>
+            <span
+              v-if="selectedUnsupported"
+              class="rounded border border-[#9a5c22] bg-[#2a180a] px-1.5 py-0.5 text-[9px] text-[#f0a552]"
+            >
+              skipped on player
+            </span>
+          </div>
+          <p class="mt-1.5 text-[11px] text-core">
+            {{ nodeDrift.reason || 'Paired display player is running an older Phoenix build.' }}
+          </p>
+          <p v-if="nodeDrift.controller_version" class="mt-1 text-[10px] uppercase tracking-[0.14em] text-muted">
+            Player: {{ nodeDrift.node_version || 'legacy' }} · Controller: {{ nodeDrift.controller_version }}
+          </p>
         </div>
 
         <div
@@ -247,10 +283,27 @@ onUnmounted(() => {
             :class="health?.player || health?.m4 ? 'grid-cols-3' : 'grid-cols-2'">
             <div v-if="health?.player" class="min-w-0 rounded border border-[#24121c] px-2 py-1.5">
               <div class="flex items-center gap-1.5 text-dim">
-                <span class="h-2 w-2 rounded-full" :class="health.player.status === 'synced' ? 'bg-flame' : 'bg-[#7a4a34]'"></span>
+                <span
+                  class="h-2 w-2 rounded-full"
+                  :class="
+                    health.player.status === 'synced'
+                      ? 'bg-flame'
+                      : health.player.status === 'outdated'
+                        ? 'bg-[#f0a552]'
+                        : 'bg-[#7a4a34]'
+                  "
+                ></span>
                 Player
               </div>
-              <div class="mt-1 truncate text-gold" :title="`${health.player.name} · ${health.player.status}`">
+              <div
+                class="mt-1 truncate"
+                :class="health.player.status === 'outdated' ? 'text-[#f0a552]' : 'text-gold'"
+                :title="
+                  health.player.reason
+                    ? `${health.player.name} · ${health.player.status} (${health.player.reason})`
+                    : `${health.player.name} · ${health.player.status}`
+                "
+              >
                 {{ health.player.name }} · {{ health.player.status }}
               </div>
             </div>
