@@ -4,6 +4,7 @@ Re-implements the planet shader algorithms from Deep-Fold's Pixel Planet Generat
 (MIT License): https://deep-fold.itch.io/pixel-planet-generator
 """
 
+import hashlib
 import io
 import logging
 from functools import partial
@@ -12,6 +13,7 @@ from pathlib import Path
 from PIL import Image
 
 from phoenix.procedural.pixel_planet import PLANET_TYPES, generate_planet_gif
+from phoenix.procedural.planet_cache import planet_animation
 from phoenix.models import PreparedRender
 from phoenix.settings import Settings
 
@@ -31,11 +33,6 @@ SETTINGS_SCHEMA = [
 
 
 def prepare(settings: Settings, config: dict[str, str]) -> PreparedRender:
-    inputs = config if config.get("seed") and config.get("planet_type") in PLANET_TYPES else None
-    return PreparedRender(inputs, partial(render, settings, config))
-
-
-def render(settings: Settings, config: dict[str, str], output: Path, output_large: Path) -> None:
     # Parse hyperparams from config
     planet_type: str | None = config.get("planet_type") or None
     if planet_type and planet_type not in PLANET_TYPES:
@@ -67,7 +64,8 @@ def render(settings: Settings, config: dict[str, str], output: Path, output_larg
         except Exception:
             logger.warning("Failed to parse colors '%s', using defaults", config["colors"])
 
-    gif_bytes = generate_planet_gif(
+    animation = planet_animation(
+        generate=generate_planet_gif,
         planet_type=planet_type,
         seed=seed,
         size=64,
@@ -81,8 +79,21 @@ def render(settings: Settings, config: dict[str, str], output: Path, output_larg
         colors=colors,
     )
 
-    # Write native-size webp
-    with Image.open(io.BytesIO(gif_bytes)) as img:
+    fingerprint = hashlib.sha256(animation.gif).hexdigest()
+    return PreparedRender(
+        [fingerprint, frame_delay],
+        partial(_write_webps, settings, animation.gif, frame_delay),
+    )
+
+
+def render(settings: Settings, config: dict[str, str], output: Path, output_large: Path) -> None:
+    prepare(settings, config).render(output, output_large)
+
+
+def _write_webps(
+    settings: Settings, gif: bytes, frame_delay: int, output: Path, output_large: Path,
+) -> None:
+    with Image.open(io.BytesIO(gif)) as img:
         frames = []
         durations = []
         try:

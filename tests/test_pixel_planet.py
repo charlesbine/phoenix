@@ -14,6 +14,11 @@ from phoenix.procedural.pixel_planet import (
 from phoenix.settings import Settings
 
 
+@pytest.fixture(autouse=True)
+def isolated_planet_library(tmp_path, monkeypatch):
+    monkeypatch.setattr("phoenix.procedural.planet_cache.CACHE_DIR", tmp_path / "planet-library")
+
+
 def _frame_difference(first: Image.Image, second: Image.Image) -> float:
     return sum(ImageStat.Stat(ImageChops.difference(first, second)).mean)
 

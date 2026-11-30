@@ -242,6 +242,16 @@ Built-in Python apps include:
 - `spotify` — Full-screen album art + song progress frame from Home Assistant `media_player` entities
 - `packages` — Conditional MQTT package delivery alert (automatically skips rotation when count is `0`)
 
+`procedural_planet` and `pixel_planet` share a planet library under
+`phoenix/data/planets/`. A scheduled applet refresh can pick another saved
+animation without generating it again. Once compatible animations exist, a
+random request can generate a fresh one an hour after the last generation.
+Between generations, random requests use the least recently selected compatible
+animations. A new set of render options is generated on demand if
+the library has no compatible animation. A fixed planet type and seed reuse
+the matching animation. The library retains up to 256 animations and 256 MiB
+of GIF data. Display rotation timing is configured separately.
+
 ### 4. Live 60 FPS Generators & Static Media
 
 - **Real-time 60 FPS audio visualizers** (`audio_bars`, `audio_vu`, `audio_spectrogram`) driven by a USB mic or audio loopback with live palette switching (`Hue heat`, `Fire`, `Ice`, `Mono`, and more).
