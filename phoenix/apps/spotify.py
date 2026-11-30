@@ -6,16 +6,19 @@ Two alternating frames:
 """
 
 import base64
+import hashlib
 import io
 import json
 import logging
 import subprocess
 import tempfile
+from functools import partial
 from pathlib import Path
 
 from PIL import Image
 
 from phoenix.cache import cache_get
+from phoenix.models import PreparedRender
 from phoenix.paths import ensure_dirs
 from phoenix.render import PIXLET_TIMEOUT_SECONDS, pixlet_subprocess_env
 from phoenix.settings import Settings
@@ -113,17 +116,12 @@ def _format_time(seconds: float) -> str:
     return f"{m}:{s:02d}"
 
 
-def render(settings: Settings, config: dict[str, str], output: Path, output_large: Path) -> None:
+def prepare(settings: Settings, config: dict[str, str]) -> PreparedRender:
     if not settings.ha_url or not settings.ha_token:
         raise ValueError("Spotify needs a configured Home Assistant connection")
-    ensure_dirs()
-
     player = _find_playing(settings, config)
     if player is None:
-        for f in [output, output_large]:
-            if f.exists():
-                f.unlink()
-        return
+        return PreparedRender(None, _clear_outputs)
 
     attrs = player.get("attributes", {})
     title = attrs.get("media_title", "Unknown")
@@ -147,9 +145,30 @@ def render(settings: Settings, config: dict[str, str], output: Path, output_larg
 
     progress_pct = position / duration if duration > 0 else 0
 
-    # Download album art
     art = _download_art(art_url, settings)
+    elapsed, total = _format_time(position), _format_time(duration)
+    bar_filled = max(1, int(58 * progress_pct)) if progress_pct > 0 else 0
+    art_key = (art.size, hashlib.sha256(art.tobytes()).hexdigest()) if art else None
+    return PreparedRender(
+        [title, artist, album, elapsed, total, bar_filled, art_key],
+        partial(_render_song, settings, title, artist, album, elapsed, total, bar_filled, art),
+    )
 
+
+def render(settings: Settings, config: dict[str, str], output: Path, output_large: Path) -> None:
+    ensure_dirs()
+    prepare(settings, config).render(output, output_large)
+
+
+def _clear_outputs(output: Path, output_large: Path) -> None:
+    output.unlink(missing_ok=True)
+    output_large.unlink(missing_ok=True)
+
+
+def _render_song(
+    settings: Settings, title: str, artist: str, album: str, elapsed: str,
+    total: str, bar_filled: int, art: Image.Image | None, output: Path, output_large: Path,
+) -> bool:
     # Frame 1: Full-screen album art
     frame_art = Image.new("RGBA", (64, 64), (0, 0, 0, 255))
     if art:
@@ -162,9 +181,6 @@ def render(settings: Settings, config: dict[str, str], output: Path, output_larg
         buf = io.BytesIO()
         art.resize((28, 28), Image.Resampling.LANCZOS).save(buf, "PNG")
         art_b64 = base64.b64encode(buf.getvalue()).decode()
-
-    # Progress bar: 58px wide area
-    bar_filled = max(1, int(58 * progress_pct)) if progress_pct > 0 else 0
 
     star = f'''load("render.star", "render")
 load("encoding/base64.star", "base64")
@@ -232,8 +248,8 @@ def main():
                 expanded = True,
                 main_align = "space_between",
                 children = [
-                    render.Text("{_format_time(position)}", font = "tom-thumb", color = "#1DB954"),
-                    render.Text("{_format_time(duration)}", font = "tom-thumb", color = "#444444"),
+                    render.Text("{elapsed}", font = "tom-thumb", color = "#1DB954"),
+                    render.Text("{total}", font = "tom-thumb", color = "#444444"),
                 ],
             ),
         )
@@ -289,6 +305,7 @@ def main():
         if info_path.exists():
             frame_info = Image.open(info_path).convert("RGBA").copy()
 
+    has_info = frame_info is not None
     if frame_info is None:
         frame_info = frame_art.copy()
 
@@ -311,6 +328,8 @@ def main():
         output_large, "WEBP", save_all=True, append_images=large_frames[1:],
         duration=[frame_duration] * len(large_frames), loop=0,
     )
+
+    return has_info
 
 
 def _escape(s: str) -> str:

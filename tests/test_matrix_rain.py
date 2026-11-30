@@ -6,6 +6,7 @@ import pytest
 
 from phoenix.db import AppDatabase, DeviceDatabase
 from phoenix.display.manager import DisplayManager
+from phoenix.models import BrightnessSchedule
 from phoenix.procedural.matrix_rain import MatrixRain
 
 
@@ -83,6 +84,7 @@ def test_player_streams_builtin_without_cached_artwork(tmp_path, monkeypatch, na
     apps = AppDatabase(tmp_path / "test.db")
     devices = DeviceDatabase(apps.path)
     devices.create("desk", "Desk", "wled")
+    devices.set_brightness_schedule("desk", BrightnessSchedule(enabled=False))
     devices.set_app("desk", name)
     wake = Event()
     frames = []

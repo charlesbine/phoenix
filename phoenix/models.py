@@ -1,10 +1,12 @@
 """Pydantic v2 models for app configuration, display config, and shared types."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from functools import lru_cache
 from math import cos, pi, radians, sin
+from pathlib import Path
 from typing import Any, Literal, Self
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -24,6 +26,14 @@ HealthStatus = Literal["unknown", "healthy", "unhealthy"]
 
 class DataIngressError(RuntimeError):
     """Raised by apps or preprocessors when external data ingress is down, stale, or empty."""
+
+
+@dataclass(frozen=True)
+class PreparedRender:
+    """A JSON-compatible input snapshot and the work that consumes it."""
+
+    inputs: object | None
+    render: Callable[[Path, Path], bool | None]
 
 
 @dataclass

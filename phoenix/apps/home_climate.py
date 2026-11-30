@@ -2,10 +2,11 @@
 
 import json
 import logging
+from functools import partial
 from pathlib import Path
 
 from phoenix.cache import cache_get
-from phoenix.models import DataIngressError
+from phoenix.models import DataIngressError, PreparedRender
 from phoenix.net import is_valid_ha_entity_id
 from phoenix.panel_render import render_panel_frames
 from phoenix.paths import ensure_dirs
@@ -81,11 +82,9 @@ def _fetch_entity(entity_id: str, settings: Settings) -> dict:
     return {}
 
 
-def render(settings: Settings, config: dict[str, str], output: Path, output_large: Path) -> None:
+def prepare(settings: Settings, config: dict[str, str]) -> PreparedRender:
     if not settings.ha_url or not settings.ha_token:
         raise ValueError("Home climate needs a configured Home Assistant connection")
-    ensure_dirs()
-
     temp_sensors = _parse_sensor_map(config.get("temperature_sensors"), DEFAULT_SENSORS)
     humidity_sensors = _parse_sensor_map(config.get("humidity_sensors"), DEFAULT_HUMIDITY_SENSORS)
 
@@ -132,9 +131,20 @@ def render(settings: Settings, config: dict[str, str], output: Path, output_larg
         ],
     }
 
+    panels = [temp_data, humidity_data]
+    return PreparedRender(panels, partial(_render_panels, settings, panels))
+
+
+def render(settings: Settings, config: dict[str, str], output: Path, output_large: Path) -> None:
+    ensure_dirs()
+    prepare(settings, config).render(output, output_large)
+
+
+def _render_panels(settings: Settings, panels: list[dict], output: Path, output_large: Path) -> None:
     from PIL import Image
+
     frames = []
-    for panel_data in (temp_data, humidity_data):
+    for panel_data in panels:
         rendered, _ = render_panel_frames(
             panel_data,
             width=settings.render_width,
