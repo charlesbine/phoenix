@@ -6,11 +6,13 @@ Re-implements the planet shader algorithms from Deep-Fold's Pixel Planet Generat
 
 import io
 import logging
+from functools import partial
 from pathlib import Path
 
 from PIL import Image
 
 from phoenix.procedural.pixel_planet import PLANET_TYPES, generate_planet_gif
+from phoenix.models import PreparedRender
 from phoenix.settings import Settings
 
 logger = logging.getLogger(__name__)
@@ -26,6 +28,11 @@ SETTINGS_SCHEMA = [
     {"type": "number", "id": "time_speed", "name": "Animation speed", "default": "0.1", "step": "any"},
     {"type": "number", "id": "seed", "name": "Seed", "desc": "Leave empty for a random planet."},
 ]
+
+
+def prepare(settings: Settings, config: dict[str, str]) -> PreparedRender:
+    inputs = config if config.get("seed") and config.get("planet_type") in PLANET_TYPES else None
+    return PreparedRender(inputs, partial(render, settings, config))
 
 
 def render(settings: Settings, config: dict[str, str], output: Path, output_large: Path) -> None:

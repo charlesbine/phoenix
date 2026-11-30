@@ -523,7 +523,9 @@ class TestRenderAndRecovery:
             PreprocessorResult(data={"layout": "big_number", "value": "$650"}, healthy=True),
         ])
         monkeypatch.setattr(dp, "run_panel", lambda pid, settings, db_path=None: next(results))
-        monkeypatch.setattr(render_mod, "_render_dispatch", lambda app, settings: None)
+        monkeypatch.setattr(render_mod, "output_path", lambda name: tmp_path / f"{name}.webp")
+        monkeypatch.setattr(render_mod, "output_path_large", lambda name: tmp_path / f"{name}.large.webp")
+        monkeypatch.setattr(render_mod, "_render_panel", lambda *args: None)
 
         # 1. Healthy render sets last_healthy
         run_app("panel_acme_mrr", Settings(_env_file=None), adb)
@@ -555,7 +557,6 @@ class TestRenderAndRecovery:
         assert recovered.is_skipped_unhealthy is False
 
     def test_python_app_data_ingress_error_marks_unhealthy_without_disabling(self, tmp_path, monkeypatch):
-        from phoenix import render as render_mod
         from phoenix.apps import home_climate
 
         db_path = tmp_path / "r.db"
@@ -573,12 +574,7 @@ class TestRenderAndRecovery:
             )
 
         # Through _render_one (the renderer loop entrypoint), it catches and records unhealthy
-        monkeypatch.setattr(
-            render_mod,
-            "_render_dispatch",
-            lambda app, settings: (_ for _ in ()).throw(DataIngressError("All Home Assistant climate sensors unavailable")),
-        )
-        _render_one("home_climate", Settings(_env_file=None), adb)
+        _render_one("home_climate", Settings(_env_file=None, ha_url="http://ha.local:8123", ha_token="tok"), adb)
         state = adb.get("home_climate")
         assert state is not None
         assert state.enabled is True

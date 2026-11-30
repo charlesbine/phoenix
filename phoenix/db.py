@@ -39,6 +39,13 @@ CREATE TABLE IF NOT EXISTS apps (
     health_checked_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS app_render_cache (
+    name TEXT PRIMARY KEY,
+    render_key TEXT NOT NULL,
+    outputs TEXT NOT NULL,
+    rendered_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS playlists (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -347,7 +354,27 @@ class AppDatabase:
                         "UPDATE playlists SET app_names = ? WHERE id = ?",
                         (json.dumps(updated), row["id"]),
                     )
+            conn.execute("DELETE FROM app_render_cache WHERE name = ?", (name,))
             conn.execute("DELETE FROM apps WHERE name = ?", (name,))
+            conn.commit()
+
+    def has_render(self, name: str, key: str, outputs: str) -> bool:
+        with _connect(self._path) as conn:
+            return conn.execute(
+                "SELECT 1 FROM app_render_cache WHERE name = ? AND render_key = ? AND outputs = ?",
+                (name, key, outputs),
+            ).fetchone() is not None
+
+    def record_render(self, name: str, key: str, outputs: str) -> None:
+        with _connect(self._path) as conn:
+            conn.execute(
+                """INSERT INTO app_render_cache (name, render_key, outputs, rendered_at)
+                   VALUES (?, ?, ?, ?)
+                   ON CONFLICT(name) DO UPDATE SET
+                       render_key = excluded.render_key, outputs = excluded.outputs,
+                       rendered_at = excluded.rendered_at""",
+                (name, key, outputs, datetime.now().isoformat()),
+            )
             conn.commit()
 
     def mark_all_stale(self) -> None:

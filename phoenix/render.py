@@ -1,20 +1,27 @@
 """Render pipeline: scheduling loop and pixlet subprocess orchestration."""
 
+import hashlib
+import json
 import logging
 import os
 import re
 import shutil
 import subprocess
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta
+from fcntl import LOCK_EX, flock
 from importlib import import_module
 from pathlib import Path
 from time import sleep
+from zoneinfo import ZoneInfo
 
 from PIL import Image
 
 from phoenix.db import AppDatabase
-from phoenix.models import AppConfig, AppStatus, PreprocessorResult
+from phoenix.models import AppConfig, AppStatus, PreparedRender, PreprocessorResult
+from phoenix.node import code_version
 from phoenix.paths import (
     APPS_DIR,
     app_type,
@@ -65,7 +72,6 @@ def _render_dispatch(app: AppConfig, settings: Settings) -> None:
 
     if _is_panel(app.name):
         import json as _json
-        from phoenix.panel_render import render_panel_to_files
         from phoenix.paths import data_path
 
         logger.info("[%s] Rendering dashboard panel", app.name)
@@ -79,14 +85,7 @@ def _render_dispatch(app: AppConfig, settings: Settings) -> None:
         else:
             panel_data = {"layout": "_error", "message": "No data"}
 
-        render_panel_to_files(
-            panel_data,
-            output_path(app.name),
-            output_path_large(app.name),
-            width=settings.render_width,
-            height=settings.render_height,
-            magnification=settings.magnification,
-        )
+        _render_panel(settings, panel_data, output_path(app.name), output_path_large(app.name))
         elapsed = _time.perf_counter() - start
         logger.info("[%s] Render complete (%.2fs)", app.name, elapsed)
         return
@@ -110,6 +109,59 @@ def _render_dispatch(app: AppConfig, settings: Settings) -> None:
     logger.info("[%s] Render complete (%.2fs, %dKB)", app.name, elapsed, output_size // 1024)
 
 
+def _render_panel(settings: Settings, data: dict, output: Path, output_large: Path) -> None:
+    from phoenix.panel_render import render_panel_to_files
+
+    render_panel_to_files(
+        data, output, output_large,
+        width=settings.render_width, height=settings.render_height,
+        magnification=settings.magnification,
+    )
+
+
+@contextmanager
+def _render_lock(name: str) -> Iterator[None]:
+    ensure_dirs()
+    with output_path(name).with_suffix(".lock").open("a") as lock:
+        flock(lock, LOCK_EX)
+        yield
+
+
+def _output_signature(outputs: tuple[Path, Path]) -> str | None:
+    try:
+        stats = [path.stat() for path in outputs]
+    except FileNotFoundError:
+        return None
+    return json.dumps([(s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns) for s in stats])
+
+
+def _render_prepared(
+    app: AppConfig, settings: Settings, app_db: AppDatabase, prepared: PreparedRender,
+) -> None:
+    with _render_lock(app.name):
+        outputs = output_path(app.name), output_path_large(app.name)
+        if prepared.inputs is None:
+            prepared.render(*outputs)
+            return
+
+        versioned_inputs = [
+            code_version(), settings.render_width, settings.render_height,
+            settings.magnification, prepared.inputs,
+        ]
+        key = hashlib.sha256(
+            json.dumps(versioned_inputs, sort_keys=True, allow_nan=False).encode(),
+        ).hexdigest()
+        signature = _output_signature(outputs)
+        if signature is not None and app_db.has_render(app.name, key, signature):
+            logger.debug("[%s] Reusing unchanged render", app.name)
+            return
+
+        complete = prepared.render(*outputs)
+        written = _output_signature(outputs)
+        if complete is not False and written is not None and written != signature:
+            app_db.record_render(app.name, key, written)
+
+
 def _clean_health_reason(reason: str) -> str:
     """Keep health reasons single-line and compact for DB/UI display."""
     text = " ".join(str(reason or "").split())
@@ -123,6 +175,7 @@ def _record_health(
     healthy: bool,
     reason: str = "",
     mark_updated: bool = False,
+    refresh_started_at: datetime | None = None,
 ) -> None:
     now = datetime.now()
     fields: dict[str, object] = {
@@ -133,12 +186,17 @@ def _record_health(
     if healthy:
         fields["last_healthy"] = now
     if mark_updated:
-        fields["last_updated"] = now
+        fields["last_updated"] = refresh_started_at or now
     app_db.upsert(name, **fields)
 
 
 def render_preview(name: str, settings: Settings) -> None:
-    """Render a preview of an app regardless of DB state. Works for apps not yet registered."""
+    """Render a preview of an app regardless of DB state."""
+    with _render_lock(name):
+        _render_preview(name, settings)
+
+
+def _render_preview(name: str, settings: Settings) -> None:
     app_db = AppDatabase()
     existing = app_db.get(name)
     if existing and existing.runtime == "live_matrix":
@@ -246,6 +304,20 @@ def run_app(
         if kind == "unknown":
             raise ValueError(f"No app file found for '{name}' in {APPS_DIR}")
 
+    if name == "clock":
+        started_at = datetime.now()
+        zone = ZoneInfo(app.pixlet_config.get("timezone") or "America/New_York")
+        display_time = started_at.astimezone(zone).strftime("%H:%M")
+        render_app = app.model_copy(update={
+            "pixlet_config": {**app.pixlet_config, "display_time": display_time},
+        })
+        _render_prepared(
+            app, settings, app_db,
+            PreparedRender(render_app.pixlet_config, lambda *_: _render_dispatch(render_app, settings)),
+        )
+        _record_health(app_db, name, healthy=True, mark_updated=True, refresh_started_at=started_at)
+        return
+
     # Run preprocessor if one exists (panels use their own preprocessor)
     if _is_panel(name):
         from phoenix.preprocessors.dashboard_panel import run_panel
@@ -268,7 +340,10 @@ def run_app(
             _record_health(app_db, name, healthy=False, reason=result.health_reason, mark_updated=True)
             return
         try:
-            _render_dispatch(app, settings)
+            _render_prepared(app, settings, app_db, PreparedRender(
+                result.data,
+                lambda output, large: _render_panel(settings, result.data, output, large),
+            ))
         except Exception as exc:
             _record_health(app_db, name, healthy=False, reason=str(exc), mark_updated=True)
             raise
@@ -304,7 +379,13 @@ def run_app(
             return
 
     try:
-        _render_dispatch(app, settings)
+        prepare = None
+        if app_type(name) == "python":
+            prepare = getattr(import_module(f"phoenix.apps.{name}"), "prepare", None)
+        if prepare is None:
+            _render_dispatch(app, settings)
+        else:
+            _render_prepared(app, settings, app_db, prepare(settings, app.pixlet_config))
     except Exception as exc:
         _record_health(app_db, name, healthy=False, reason=str(exc), mark_updated=True)
         raise
@@ -329,12 +410,17 @@ def _check_pixlet() -> None:
         )
 
 
+def _next_render_at(app: AppConfig) -> datetime:
+    if app.last_updated is None:
+        return datetime.min
+    if app.name == "clock" and app.refresh_interval <= timedelta(minutes=1):
+        return app.last_updated.replace(second=0, microsecond=0) + timedelta(minutes=1)
+    return app.last_updated + app.refresh_interval
+
+
 def _is_due(app: AppConfig) -> bool:
     """Check if an app is due for re-rendering."""
-    if app.last_updated is None:
-        return True
-    elapsed = datetime.now() - app.last_updated
-    return elapsed >= app.refresh_interval
+    return datetime.now() >= _next_render_at(app)
 
 
 def _render_one(
@@ -381,13 +467,8 @@ def run_all_apps(settings: Settings, app_db: AppDatabase) -> None:
 
             if not due:
                 # Sleep until the next app is due
-                def next_update_time(app: AppConfig) -> datetime:
-                    if app.last_updated is None:
-                        return datetime.now()
-                    return app.last_updated + app.refresh_interval
-
-                next_app = min(apps, key=next_update_time)
-                wait = (next_update_time(next_app) - datetime.now()).total_seconds()
+                next_render = min(map(_next_render_at, apps))
+                wait = (next_render - datetime.now()).total_seconds()
                 wait = min(max(wait, 0.5), MAX_TIME_BETWEEN_UPDATES.total_seconds())
                 sleep(wait)
                 continue

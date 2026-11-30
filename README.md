@@ -226,6 +226,14 @@ always finishes its decode on the minute.
 
 ![Matrix Clock on the left and Matrix Rain on the right](docs/media/matrix-clock-and-rain.gif)
 
+Python applets with reusable output can implement `prepare(settings, config)` and
+return a `PreparedRender` containing JSON-compatible render inputs and a callback
+that consumes that snapshot. Include any visible time, artwork, or other changing
+values in the inputs. Use `None` inputs for work that should run at every refresh.
+Phoenix keeps the last successful render key in SQLite and regenerates if the
+inputs, renderer version, or output settings change, or either output is missing.
+For a standalone preview, retain the normal `render()` entry point.
+
 Built-in Python apps include:
 - `procedural_landscape` — Seamless 12-second looping anti-aliased generative terrain flyover (12 LED-tuned palettes × 6 terrain archetypes, `auto` random worlds)
 - `procedural_planet` — Continuously rotating procedural planets with bounded smooth animation timing
