@@ -15,6 +15,7 @@ import io
 import math
 import random
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Sequence
 
 from PIL import Image
@@ -24,22 +25,32 @@ from PIL import Image
 # Core math (direct port of the GLSL functions)
 # ---------------------------------------------------------------------------
 
-def _rand(x: float, y: float, seed: float, size: float = 10.0) -> float:
-    """Hash function matching the shader's rand()."""
-    x = x % math.floor(size + 0.5)
-    y = y % math.floor(size + 0.5)
-    return math.fmod(math.sin(x * 12.9898 + y * 78.233) * 15.5453 * seed, 1.0) % 1.0
+@lru_cache(maxsize=32)
+def _noise_grid(seed: float, period: int) -> tuple[tuple[float, ...], ...]:
+    return tuple(
+        tuple(
+            math.fmod(math.sin(x * 12.9898 + y * 78.233) * 15.5453 * seed, 1.0) % 1.0
+            for x in range(period)
+        )
+        for y in range(period)
+    )
 
 
-def _noise(x: float, y: float, seed: float, size: float = 10.0) -> float:
+def _rand(x: int, y: int, seed: float, size: float = 10.0) -> float:
+    period = math.floor(size + 0.5)
+    return _noise_grid(seed, period)[y % period][x % period]
+
+
+def _noise(
+    x: float, y: float, grid: tuple[tuple[float, ...], ...], period: int,
+) -> float:
     """Value noise with cubic interpolation."""
     ix, iy = math.floor(x), math.floor(y)
     fx, fy = x - ix, y - iy
 
-    a = _rand(ix, iy, seed, size)
-    b = _rand(ix + 1, iy, seed, size)
-    c = _rand(ix, iy + 1, seed, size)
-    d = _rand(ix + 1, iy + 1, seed, size)
+    x0, x1 = ix % period, (ix + 1) % period
+    row0, row1 = grid[iy % period], grid[(iy + 1) % period]
+    a, b, c, d = row0[x0], row0[x1], row1[x0], row1[x1]
 
     cx = fx * fx * (3.0 - 2.0 * fx)
     cy = fy * fy * (3.0 - 2.0 * fy)
@@ -49,10 +60,12 @@ def _noise(x: float, y: float, seed: float, size: float = 10.0) -> float:
 
 def _fbm(x: float, y: float, seed: float, octaves: int = 6, size: float = 10.0) -> float:
     """Fractional Brownian Motion."""
+    period = math.floor(size + 0.5)
+    grid = _noise_grid(seed, period)
     value = 0.0
     scale = 0.5
     for _ in range(octaves):
-        value += _noise(x, y, seed, size) * scale
+        value += _noise(x, y, grid, period) * scale
         x *= 2.0
         y *= 2.0
         scale *= 0.5
@@ -64,7 +77,7 @@ def _circle_noise(x: float, y: float, seed: float, size: float = 10.0) -> float:
     uy = math.floor(y)
     x += uy * 0.31
     fx, fy = x % 1.0, y % 1.0
-    h = _rand(math.floor(x), math.floor(uy), seed, size)
+    h = _rand(math.floor(x), uy, seed, size)
     m = math.sqrt((fx - 0.25 - h * 0.5) ** 2 + (fy - 0.25 - h * 0.5) ** 2)
     r = h * 0.25
     if r <= 0:
@@ -72,13 +85,19 @@ def _circle_noise(x: float, y: float, seed: float, size: float = 10.0) -> float:
     return _smoothstep(0.0, r, m * 0.75)
 
 
-def _planet_uv(ux: float, uy: float, phase: float) -> tuple[float, float]:
-    """Project the visible hemisphere onto a texture that repeats in longitude."""
+@lru_cache(maxsize=8192)
+def _planet_projection(ux: float, uy: float) -> tuple[float, float]:
+    """Project a pixel into the texture before applying the rotation phase."""
     x, y = ux * 2.0 - 1.0, uy * 2.0 - 1.0
     z = math.sqrt(max(0.0, 1.0 - x * x - y * y))
     longitude = math.atan2(x, z) / math.tau
     latitude = math.asin(_clamp(y, -1.0, 1.0)) / math.pi
-    return (0.5 + longitude + phase) % 1.0, 0.5 + latitude
+    return 0.5 + longitude, 0.5 + latitude
+
+
+def _planet_uv(ux: float, uy: float, phase: float) -> tuple[float, float]:
+    u, v = _planet_projection(ux, uy)
+    return (u + phase) % 1.0, v
 
 
 def _rotate(ux: float, uy: float, angle: float) -> tuple[float, float]:
@@ -169,6 +188,12 @@ def _composite(bottom: LayerResult, top: LayerResult) -> LayerResult:
         for x in range(s):
             bg = bottom.pixels[y][x]
             fg = top.pixels[y][x]
+            if fg[3] == 255:
+                result.pixels[y][x] = fg
+                continue
+            if fg[3] == 0 and bg[3] == 255:
+                result.pixels[y][x] = bg
+                continue
             fa = fg[3] / 255.0
             ba = bg[3] / 255.0
             oa = fa + ba * (1.0 - fa)
@@ -272,6 +297,8 @@ def _render_land_mass(
             by = uy * 10.0
 
             fbm1 = _fbm(bx, by, seed, octaves)
+            if not fbm1 >= land_cutoff:
+                continue
             fbm2 = _fbm(bx - lx * fbm1, by - ly * fbm1, seed, octaves)
             fbm3 = _fbm(bx - lx * 1.5 * fbm1, by - ly * 1.5 * fbm1, seed, octaves)
             fbm4 = _fbm(bx - lx * 2.0 * fbm1, by - ly * 2.0 * fbm1, seed, octaves)
@@ -297,9 +324,7 @@ def _render_land_mass(
             if fbm2 + d_light_sq < fbm1:
                 col = colors[0]
 
-            a = 1.0 if fbm1 >= land_cutoff else 0.0
-            if a > 0:
-                result.pixels[py][px] = (col[0], col[1], col[2], int(a * col[3]))
+            result.pixels[py][px] = col
     return result
 
 
@@ -650,6 +675,12 @@ def _render_gas_layer(
     return result
 
 
+@lru_cache(maxsize=128)
+def _star_cell_offset(x: float, y: float) -> tuple[float, float]:
+    r = 523.0 * math.sin(x * 53.3158 + y * 43.6143)
+    return (r * 15.32354) % 1.0, (r * 17.25865) % 1.0
+
+
 def _render_star_body(
     size: int,
     pixels: float,
@@ -661,21 +692,16 @@ def _render_star_body(
 ) -> LayerResult:
     """Render star body using cellular noise."""
     result = LayerResult(pixels=[[TRANSPARENT] * size for _ in range(size)], size=size)
-    tiles = 2.0
-
-    def _hash2(px: float, py: float) -> tuple[float, float]:
-        r = 523.0 * math.sin(px * 53.3158 + py * 43.6143)
-        return (r * 15.32354) % 1.0, (r * 17.25865) % 1.0
-
     def _cells(px: float, py: float, num_cells: float) -> float:
         px *= num_cells
         py *= num_cells
         d = 1e10
-        for xo in range(-1, 2):
-            for yo in range(-1, 2):
-                tpx = math.floor(px) + xo
-                tpy = math.floor(py) + yo
-                hx, hy = _hash2(tpx % (num_cells / tiles), tpy % (num_cells / tiles))
+        base_x, base_y = math.floor(px), math.floor(py)
+        period = num_cells / 2.0
+        for tpx in range(base_x - 1, base_x + 2):
+            wrapped_x = tpx % period
+            for tpy in range(base_y - 1, base_y + 2):
+                hx, hy = _star_cell_offset(wrapped_x, tpy % period)
                 dx = px - tpx - hx
                 dy = py - tpy - hy
                 d = min(d, dx * dx + dy * dy)
@@ -728,10 +754,8 @@ class PlanetConfig:
 
 
 def _layer_to_image(layer: LayerResult, image_size: int) -> Image.Image:
-    img = Image.new("RGBA", (layer.size, layer.size), (0, 0, 0, 0))
-    for y in range(layer.size):
-        for x in range(layer.size):
-            img.putpixel((x, y), layer.pixels[y][x])
+    img = Image.new("RGBA", (layer.size, layer.size))
+    img.putdata([pixel for row in layer.pixels for pixel in row])
     if layer.size != image_size:
         img = img.resize((image_size, image_size), Image.NEAREST)
     return img

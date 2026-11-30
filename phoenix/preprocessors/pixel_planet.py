@@ -12,7 +12,7 @@ import random
 
 from phoenix.models import PreprocessorResult
 from phoenix.paths import ASSETS_DIR, data_path
-from phoenix.procedural.pixel_planet import PLANET_TYPES, generate_planet_gif
+from phoenix.procedural.planet_cache import planet_animation
 from phoenix.settings import Settings
 
 PLANET_DIR = ASSETS_DIR / "pixel_planet"
@@ -26,12 +26,10 @@ def run(settings: Settings) -> PreprocessorResult:
     pre_made_gifs = list(PLANET_DIR.glob("*.gif"))
 
     if use_procedural or not pre_made_gifs:
-        planet_type = random.choice(list(PLANET_TYPES.keys()))
-        seed = random.randint(1, 99999)
-        gif_bytes = generate_planet_gif(planet_type=planet_type, seed=seed)
-        encoded = base64.b64encode(gif_bytes).decode()
+        animation = planet_animation()
+        encoded = base64.b64encode(animation.gif).decode()
         data_path("pixel_planet").write_text(json.dumps({"image": encoded}))
-        return PreprocessorResult(data=f"procedural:{planet_type}:{seed}")
+        return PreprocessorResult(data=f"procedural:{animation.planet_type}:{animation.seed}")
 
     selected = random.choice(pre_made_gifs)
     encoded = base64.b64encode(selected.read_bytes()).decode()
