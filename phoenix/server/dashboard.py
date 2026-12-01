@@ -159,6 +159,7 @@ def create_app() -> FastAPI:
         return await call_next(request)
     mqtt_client = get_mqtt_client(settings)
     mqtt_client.start()
+    app.add_event_handler("shutdown", mqtt_client.stop)
 
     # Ensure a 'main' device exists so the UI always has a panel to drive.
     seed_default_device(backend=settings.platform)

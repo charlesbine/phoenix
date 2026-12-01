@@ -15,6 +15,8 @@ from typing import Iterator
 
 import paho.mqtt.client as mqtt
 
+from phoenix.db import DeviceDatabase
+from phoenix.mqtt_panels import PanelLights
 from phoenix.paths import DB_PATH
 from phoenix.settings import Settings
 
@@ -150,6 +152,9 @@ class MQTTClient:
         self._client: mqtt.Client | None = None
         self._subscribed_topics: set[str] = set()
         self._lock = threading.Lock()
+        self._panels: PanelLights | None = None
+        self._stop = threading.Event()
+        self._state_thread: threading.Thread | None = None
 
     @property
     def connected(self) -> bool:
@@ -157,11 +162,16 @@ class MQTTClient:
 
     def start(self) -> None:
         """Start the MQTT client in a background thread."""
+        if self._client is not None:
+            return
         if not self._settings.mqtt_broker:
             logger.info("[mqtt] No broker configured, MQTT disabled")
             return
 
         self._client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
+        self._stop.clear()
+        self._panels = PanelLights(DeviceDatabase(), self._publish_panel)
+        self._client.will_set(PanelLights.availability, "offline", qos=1, retain=True)
         self._client.on_connect = self._on_connect
         self._client.on_message = self._on_message
         self._client.on_disconnect = self._on_disconnect
@@ -177,7 +187,7 @@ class MQTTClient:
             )
 
         try:
-            self._client.connect(
+            self._client.connect_async(
                 self._settings.mqtt_broker,
                 self._settings.mqtt_port,
             )
@@ -191,9 +201,17 @@ class MQTTClient:
             logger.exception("[mqtt] Failed to connect")
 
     def stop(self) -> None:
+        self._stop.set()
+        if self._state_thread:
+            self._state_thread.join()
         if self._client:
-            self._client.loop_stop()
+            if self.connected:
+                ack = self._client.publish(PanelLights.availability, "offline", qos=1, retain=True)
+                if ack.rc == mqtt.MQTT_ERR_SUCCESS:
+                    ack.wait_for_publish(timeout=2)
             self._client.disconnect()
+            self._client.loop_stop()
+            self._client = None
 
     def subscribe(self, topic: str) -> None:
         """Subscribe to an additional topic (for panel data sources)."""
@@ -207,15 +225,16 @@ class MQTTClient:
 
     def _state_publish_loop(self) -> None:
         """Periodically publish state to HA (every 5s)."""
-        import time as _time
-        _time.sleep(3)  # Wait for dashboard to be ready
-        while True:
+        while not self._stop.wait(5):
             if self.connected:
                 try:
                     self.publish_ha_state()
                 except Exception:
                     logger.debug("[mqtt] State publish failed, will retry")
-            _time.sleep(5)
+
+    def _publish_panel(self, topic: str, payload: str) -> None:
+        if self._client:
+            self._client.publish(topic, payload, qos=1, retain=True)
 
     def publish(self, topic: str, payload: str, retain: bool = False) -> None:
         """Publish a message."""
@@ -225,6 +244,9 @@ class MQTTClient:
     def publish_ha_state(self) -> None:
         """Publish current state to HA state topics."""
         from phoenix.db import ConfigDatabase, AppDatabase
+
+        if self._panels:
+            self._panels.sync()
 
         config_db = ConfigDatabase()
         app_db = AppDatabase()
@@ -368,7 +390,15 @@ class MQTTClient:
                 logger.exception("[mqtt] Failed to handle app command")
 
     def _on_connect(self, client: mqtt.Client, userdata: object, flags: object, rc: object, properties: object = None) -> None:
+        if rc != 0:
+            logger.warning("[mqtt] Broker refused connection: %s", rc)
+            return
         logger.info("[mqtt] Connected to broker")
+        if self._panels:
+            client.subscribe(f"{PanelLights.base}/+/set", qos=1)
+            client.subscribe(f"{PanelLights.discovery}/+/config", qos=1)
+            self._panels.sync(force=True)
+            self._publish_panel(PanelLights.availability, "online")
         # Subscribe to notify topic
         notify_topic = self._settings.mqtt_notify_topic
         client.subscribe(notify_topic)
@@ -391,6 +421,9 @@ class MQTTClient:
     def _on_message(self, client: mqtt.Client, userdata: object, msg: mqtt.MQTTMessage) -> None:
         payload = msg.payload.decode("utf-8", errors="replace")
         logger.debug("[mqtt] %s: %s", msg.topic, payload[:200])
+
+        if self._panels and self._panels.handle(msg.topic, payload, retained=bool(msg.retain)):
+            return
 
         # Store last message for all topics
         store_message(msg.topic, payload)
