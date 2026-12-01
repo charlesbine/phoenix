@@ -39,7 +39,7 @@ Phoenix started in April 2023 as a fully local 64×64 Tidbyt alternative mounted
 - **Live 60 FPS Audio Visualizer** — Real-time FFT spectrum (`bars`, `vu`, `spectrogram`) with selectable palettes (`Hue heat`, `Fire`, `Ice`, `Aurora`, `Mono`) driven by a USB mic or audio loopback.
 - **Solar-Aware Night Mode** — Automatically dims panels to 25% between sunset and sunrise and powers them off overnight (or follows your custom schedule), persisted locally on paired display nodes so schedules keep working even during server outages.
 - **Procedural Pixel Art Built In** — Seamless looping **Procedural Landscape** (12 palettes × 6 terrain archetypes with aurora, synthwave sun, ringed planets, dramatic coastlines, Monument Valley mesas, sweeping dunes, and molten lava worlds), continuously rotating **Procedural Planet**, animated **Christmas Countdown**, **Home Climate**, **Spotify Now Playing**, and **MQTT Package Alerts**.
-- **Home Assistant & MQTT Native** — Auto-discovers as a dimmable light in Home Assistant with effect/app switching, pulls live media now-playing, and supports instant MQTT interrupt notifications.
+- **Home Assistant & MQTT Native** — Each configured panel appears as its own dimmable Home Assistant light through [MQTT discovery](docs/deployment.md#home-assistant-panel-lights). Phoenix also supports media now-playing and MQTT notifications.
 - **6-Bit sRGB Color & Hardware OE Dimming (M4)** — Custom Matrix Portal M4 firmware with sRGB-to-linear LUTs and hardware `TCC0` OE pulse brightness modulation so low-brightness night frames stay smooth and color-accurate.
 
 ---

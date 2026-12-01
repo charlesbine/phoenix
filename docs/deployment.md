@@ -142,3 +142,13 @@ just status        # systemctl status
 just logs          # live journalctl tail
 just render-times  # recent render durations
 ```
+
+## Home Assistant panel lights
+
+Connect the Phoenix **dashboard** and Home Assistant’s MQTT integration to the same broker. Enable MQTT discovery in Home Assistant (default prefix `homeassistant`). Configure the dashboard using `PHOENIX_MQTT_BROKER`, `PHOENIX_MQTT_PORT` (default 8883), and `PHOENIX_MQTT_TLS` (default true). Supply `PHOENIX_MQTT_USERNAME` and `PHOENIX_MQTT_PASSWORD` through the deployment environment when the broker requires them. Restart the dashboard after changing its broker settings.
+
+Each entry in Phoenix **Devices** appears as a light named for that panel under **Settings → Devices & services → MQTT**. Turning it off disables playback for that panel and preserves its brightness and rotation. Turning it on enables playback under its existing schedule. The brightness slider sets its base brightness. A scheduled dark period can therefore keep the physical panel dark while playback is enabled. Home Assistant reports the controller’s saved setting, including when a player is temporarily unreachable. It marks the lights unavailable if the controller loses its broker connection.
+
+Panel IDs are stable across display-name changes. Adding, renaming, or removing a panel in Phoenix updates discovery automatically. The existing global display entity and app selectors remain available for legacy players. Use one Phoenix dashboard per broker with the built-in topic names.
+
+For broker ACLs, the dashboard publishes retained discovery under `homeassistant/light/phoenix_panels/+/config`, state under `phoenix/panels/+/state`, and availability at `phoenix/panels/status`. It subscribes to `phoenix/panels/+/set` and its own discovery records so it can clean up deleted panels after reconnecting. Home Assistant sends non-retained JSON commands such as `{"state":"OFF"}`. These topics supplement the dashboard’s existing legacy and notification topics.
