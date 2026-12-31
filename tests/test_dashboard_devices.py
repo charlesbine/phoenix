@@ -208,6 +208,14 @@ def test_builtin_live_apps_are_regular_device_apps(client):
     assert {a["name"]: a["enabled"] for a in apollo} == {"nowplaying": True, "audio_vu": True}
 
 
+def test_weather_icons_uses_stock_weather_settings(client):
+    assert "weather_icons" in client.get("/api/apps/available").json()
+    location, units = client.get("/api/apps/weather_icons/schema").json()
+    assert (location["id"], location["default"]) == ("location", "San Francisco")
+    assert (units["id"], units["default"]) == ("units", "m")
+    assert [option["value"] for option in units["options"]] == ["m", "u"]
+
+
 def test_live_spectrogram_schema_exposes_bar_width(client):
     schema = client.get("/api/apps/audio_spectrogram/schema").json()
 

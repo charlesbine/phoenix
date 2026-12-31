@@ -505,6 +505,10 @@ def create_app() -> FastAPI:
             from phoenix.apps.home_climate import SETTINGS_SCHEMA
 
             return SETTINGS_SCHEMA
+        if name == "weather_icons":
+            from phoenix.apps.weather_icons import SETTINGS_SCHEMA
+
+            return SETTINGS_SCHEMA
         if name == "packages":
             from phoenix.apps.packages import SETTINGS_SCHEMA
 

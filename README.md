@@ -239,6 +239,7 @@ Built-in Python apps include:
 - `procedural_planet` — Continuously rotating procedural planets with bounded smooth animation timing
 - `christmas_countdown` — Animated snowfall, sleigh, gift-pop, and shooting-star interludes
 - `home_climate` — Multi-room temperature & humidity dashboard from configurable Home Assistant sensors
+- `weather_icons` — Current wttr.in conditions with pixel art, temperature, humidity and wind. In **Settings**, use the same location and metric/imperial choices as `wttrin` (default: San Francisco, metric). Both units share a 15-minute weather cache. A failed refresh leaves the last image intact; enable **skip if down** to hide it during outages.
 - `spotify` — Full-screen album art + song progress frame from Home Assistant `media_player` entities
 - `packages` — Conditional MQTT package delivery alert (automatically skips rotation when count is `0`)
 
