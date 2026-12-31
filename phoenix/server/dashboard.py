@@ -493,6 +493,10 @@ def create_app() -> FastAPI:
         app_obj = get_svc().app_db.get(name)
         if app_obj and app_obj.runtime:
             return _runtime_schema(app_obj)
+        if name == "lichess_puzzle":
+            from phoenix.apps.lichess_puzzle import SETTINGS_SCHEMA
+
+            return SETTINGS_SCHEMA
         if name == "procedural_landscape":
             from phoenix.apps.procedural_landscape import SETTINGS_SCHEMA
 

@@ -425,6 +425,13 @@ def test_preview_uses_the_saved_app_config(client, monkeypatch):
     assert seen == [config]
 
 
+def test_lichess_puzzle_is_discovered_with_orientation(client):
+    assert "lichess_puzzle" in client.get("/api/apps/available").json()
+    field, = client.get("/api/apps/lichess_puzzle/schema").json()
+    assert (field["id"], field["default"]) == ("orientation", "auto")
+    assert {option["value"] for option in field["options"]} == {"auto", "white", "black"}
+
+
 def test_landscape_is_discovered_with_settings(client):
     from phoenix.apps import procedural_landscape as landscape
 

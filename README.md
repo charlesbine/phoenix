@@ -235,6 +235,7 @@ inputs, renderer version, or output settings change, or either output is missing
 For a standalone preview, retain the normal `render()` entry point.
 
 Built-in Python apps include:
+- `lichess_puzzle` — [Lichess daily puzzle](https://lichess.org/training/daily), cached for one hour. The app replays the game through the opponent's last move, highlights that move when supplied, and shows whose turn it is without revealing the solution. **Settings → Board orientation** defaults to the side to move at the bottom. A failed refresh marks the app unhealthy and keeps the last render.
 - `procedural_landscape` — Seamless 12-second looping anti-aliased generative terrain flyover (12 LED-tuned palettes × 6 terrain archetypes, `auto` random worlds)
 - `procedural_planet` — Continuously rotating procedural planets with bounded smooth animation timing
 - `christmas_countdown` — Animated snowfall, sleigh, gift-pop, and shooting-star interludes

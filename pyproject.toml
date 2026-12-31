@@ -17,6 +17,7 @@ dependencies = [
     "pyyaml",
     "pyserial",
     "paho-mqtt>=2.0",
+    "pgn-read>=2.7,<3",
 ]
 
 [project.optional-dependencies]
