@@ -10,7 +10,6 @@ backend just hands its file to the browser.
 import json
 import logging
 import random
-import shutil
 import time
 from pathlib import Path
 from threading import Event
@@ -152,6 +151,7 @@ class DisplayManager:
         self.primary = primary
         self.debug_mode = debug_mode
         self.wake = wake
+        self._mirroring_wifi = False
         self._forced_app: str | None = None
         self._matrix_rain: MatrixRain | None = None
 
@@ -263,6 +263,8 @@ class DisplayManager:
             app = self.app_db.get(member["app_name"])
             if app is None or not app.active or app.is_skipped_unhealthy:
                 continue
+            if app.name == "wifi_qr" and not app.enabled:
+                continue
             # Per-device priority / order override the global values.
             active.append(app.model_copy(update={
                 "priority": member["priority"],
@@ -277,10 +279,13 @@ class DisplayManager:
         name = sentinel.read_text().strip() if sentinel.exists() else ""
         if name and output_path(name).exists():
             self._show(output_path(name), MIRROR_SLICE, name)
-        elif name and current_display_file(target_id).exists():
+        elif name and name != "wifi_qr" and current_display_file(target_id).exists():
             self._show(current_display_file(target_id), MIRROR_SLICE, name)
         else:
+            if self._mirroring_wifi:
+                self._clear_display_state()
             time.sleep(MIRROR_SLICE)
+        self._mirroring_wifi = name == "wifi_qr"
 
     # -- live apps --
 
@@ -444,8 +449,12 @@ class DisplayManager:
         out = DATA_DIR / "output"
         try:
             out.mkdir(parents=True, exist_ok=True)
+            # A live app may never produce a frame (e.g. audio on web).
+            # Never relabel the previous app's image as a live preview.
+            (out / "current_display.webp").unlink(missing_ok=True)
             (out / "current_app.txt").write_text(name)
             if self.device_id:
+                current_display_file(self.device_id).unlink(missing_ok=True)
                 current_app_file(self.device_id).write_text(name)
         except Exception:
             pass
@@ -503,16 +512,10 @@ class DisplayManager:
     def _write_sentinels(self, app_name: str, path: Path) -> None:
         """Record what this panel is showing (legacy + per-device) and copy the
         frame for the dashboard's live preview."""
-        large = path.with_suffix(".large.webp")
-        src = large if large.exists() else path
-        out = DATA_DIR / "output"
+        from phoenix.display.web import record_display
+
         try:
-            out.mkdir(parents=True, exist_ok=True)
-            shutil.copy(src, out / "current_display.webp")
-            (out / "current_app.txt").write_text(app_name)
-            if self.device_id:
-                shutil.copy(src, current_display_file(self.device_id))
-                current_app_file(self.device_id).write_text(app_name)
+            record_display(app_name, path, self.device_id)
         except Exception:
             pass
 
@@ -587,7 +590,7 @@ class DisplayManager:
     def _display_app(self, app: AppConfig, duration: int) -> None:
         # Re-read from DB for fresh state
         fresh = self.app_db.get(app.name)
-        if fresh is None:
+        if fresh is None or (fresh.name == "wifi_qr" and not fresh.enabled):
             return
 
         forced = self._forced_app == fresh.name

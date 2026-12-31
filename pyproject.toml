@@ -6,6 +6,7 @@ requires-python = ">=3.11"
 dependencies = [
     "typer[all]",
     "pillow",
+    "segno>=1.6",
     "pydantic>=2",
     "pydantic-settings",
     "spotipy",

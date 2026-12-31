@@ -3,6 +3,7 @@
 import logging
 import shutil
 import time
+from contextlib import nullcontext
 from pathlib import Path
 
 from PIL import Image
@@ -12,6 +13,21 @@ from phoenix.paths import DATA_DIR, current_app_file, current_display_file
 logger = logging.getLogger(__name__)
 
 WEB_OUTPUT_DIR = DATA_DIR / "output"
+
+
+def record_display(name: str, path: Path, device_id: str | None) -> None:
+    """Publish the preview and its marker together with respect to QR cleanup."""
+    from phoenix.render import _render_lock
+
+    with _render_lock(name) if name == "wifi_qr" else nullcontext():
+        large = path.with_suffix(".large.webp")
+        src = large if large.exists() else path
+        WEB_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+        shutil.copy(src, WEB_OUTPUT_DIR / "current_display.webp")
+        (WEB_OUTPUT_DIR / "current_app.txt").write_text(name)
+        if device_id:
+            shutil.copy(src, current_display_file(device_id))
+            current_app_file(device_id).write_text(name)
 
 
 class WebDisplayBackend:
@@ -24,17 +40,9 @@ class WebDisplayBackend:
         self.clear()
 
     def display_image(self, image_path: Path, duration: int) -> None:
-        # Use the large version for web display
-        large_path = image_path.with_suffix(".large.webp")
-        src = large_path if large_path.exists() else image_path
-
         app_name = image_path.stem.removesuffix(".large")
         try:
-            shutil.copy(src, self.current_display)
-            (WEB_OUTPUT_DIR / "current_app.txt").write_text(app_name)
-            if self._device_id:
-                shutil.copy(src, current_display_file(self._device_id))
-                current_app_file(self._device_id).write_text(app_name)
+            record_display(app_name, image_path, self._device_id)
         except Exception:
             logger.exception("Error copying to web display")
 

@@ -43,7 +43,37 @@ class PhoenixService:
         return self.app_db.upsert(name, enabled=True)
 
     def disable_app(self, name: str) -> AppConfig:
+        if name == "wifi_qr":
+            from phoenix.render import _render_lock
+
+            with _render_lock(name):
+                app = self.app_db.upsert(name, enabled=False)
+                self._clear_wifi_outputs()
+                return app
         return self.app_db.upsert(name, enabled=False)
+
+    def delete_app(self, name: str) -> None:
+        if name == "wifi_qr":
+            from phoenix.render import _render_lock
+
+            with _render_lock(name):
+                self.app_db.delete(name)
+                self._clear_wifi_outputs()
+                return
+        self.app_db.delete(name)
+
+    @staticmethod
+    def _clear_wifi_outputs() -> None:
+        from phoenix.paths import current_app_file, output_path, output_path_large
+
+        output_path("wifi_qr").unlink(missing_ok=True)
+        output_path_large("wifi_qr").unlink(missing_ok=True)
+        directory = current_app_file().parent
+        for marker in directory.glob("current_app*.txt"):
+            if marker.read_text().strip() == "wifi_qr":
+                suffix = marker.stem.removeprefix("current_app")
+                (directory / f"current_display{suffix}.webp").unlink(missing_ok=True)
+                marker.write_text("")
 
     def set_active(self, name: str, active: bool) -> AppConfig:
         return self.app_db.upsert(name, active=active)

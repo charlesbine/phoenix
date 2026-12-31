@@ -121,6 +121,9 @@ def new(
     config: Annotated[Optional[list[str]], typer.Option("-c", help="Config key=value pairs")] = None,
 ):
     """Create a new applet entry."""
+    if name == "wifi_qr" and config:
+        console.print("[red]Use PHOENIX_WIFI_* environment variables, not -c, for wifi_qr.[/]")
+        raise typer.Exit(1)
     svc = get_service()
     pixlet_config: dict[str, str] = {}
     for item in config or []:

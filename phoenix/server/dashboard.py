@@ -457,6 +457,7 @@ def create_app() -> FastAPI:
             for p in APPS_DIR.glob(ext):
                 if p.stem not in known and not p.stem.startswith("__"):
                     names.add(p.stem)
+        names.discard("wifi_qr")
         available = sorted(names)
         results = []
         for name in available:
@@ -478,8 +479,10 @@ def create_app() -> FastAPI:
             get_device_db().reorder(device, names)
             return {"ok": True}
         svc = get_svc()
+        known = {app.name for app in svc.list_apps()}
         for i, name in enumerate(names):
-            svc.app_db.upsert(name, sort_order=i)
+            if name in known:
+                svc.app_db.update(name, sort_order=i)
         return {"ok": True}
 
     @app.get("/api/apps/{name}")
@@ -530,7 +533,7 @@ def create_app() -> FastAPI:
     @app.delete("/api/apps/{name}")
     async def delete_app(name: str):
         _require_id(name, "app name")
-        get_svc().app_db.delete(name)
+        get_svc().delete_app(name)
         return {"ok": True}
 
     @app.post("/api/apps/{name}/enable")
@@ -649,6 +652,8 @@ def create_app() -> FastAPI:
     async def update_app_config(name: str, request: Request):
         _require_id(name, "app name")
         body = await request.json()
+        if name == "wifi_qr" and body:
+            raise HTTPException(status_code=400, detail="Configure wifi_qr with PHOENIX_WIFI_* on the host")
         try:
             validated = validate_pixlet_config_keys(body)
         except ValueError as exc:

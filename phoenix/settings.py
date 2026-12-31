@@ -2,6 +2,7 @@
 
 from typing import Literal
 
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -28,6 +29,12 @@ class Settings(BaseSettings):
     render_height: int = 64
     magnification: int = 5
     render_workers: int = 0  # concurrent pixlet renders; 0 = auto (min(cores, 4)). Set 1 on low-RAM hosts.
+
+    # Guest Wi-Fi QR applet. Never put credentials in client-visible app config.
+    wifi_ssid: str = Field(default="", exclude=True, repr=False)
+    wifi_password: SecretStr = Field(default=SecretStr(""), exclude=True, repr=False)
+    wifi_security: str = "WPA"
+    wifi_hidden: bool = False
 
     # Dashboard (also serves preprocessor data, cache proxy at /proxy)
     dashboard_host: str = "127.0.0.1"

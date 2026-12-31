@@ -61,6 +61,15 @@ def test_device_rotation_is_independent(client):
     assert client.get("/api/apps/clock").json()["name"] == "clock"
 
 
+def test_wifi_qr_rejects_client_secrets(client):
+    client.post("/api/apps/wifi_qr/add")
+    assert client.get("/api/apps/wifi_qr/schema").json() == []
+    response = client.put("/api/apps/wifi_qr/config", json={"password": "demo-secret"})
+    assert response.status_code == 400
+    assert "demo-secret" not in response.text
+    assert client.get("/api/apps/wifi_qr").json()["pixlet_config"] == {}
+
+
 def test_per_device_config_and_priority(client):
     client.post("/api/devices", json={"id": "apollo", "name": "Apollo", "backend": "wled"})
 
@@ -450,3 +459,55 @@ def test_landscape_is_discovered_with_settings(client):
         "auto",
         *landscape.TERRAINS,
     }
+
+
+def test_bulk_preview_skips_wifi_qr(client, monkeypatch):
+    from phoenix.service import PhoenixService
+
+    seen = []
+    monkeypatch.setattr(PhoenixService, "render_preview", lambda self, name: seen.append(name))
+    assert "wifi_qr" in client.get("/api/apps/available").json()
+    assert client.post("/api/preview-all").status_code == 200
+    assert seen and "wifi_qr" not in seen
+
+
+def test_wifi_qr_requires_global_enable_and_clears_outputs(client, tmp_path, monkeypatch):
+    from phoenix import paths, render
+    from phoenix.db import AppDatabase
+    from phoenix.settings import Settings
+
+    monkeypatch.setattr(paths, "OUTPUTS_DIR", tmp_path)
+    monkeypatch.setenv("PHOENIX_WIFI_SSID", "Test")
+    monkeypatch.setenv("PHOENIX_WIFI_SECURITY", "nopass")
+    outputs = paths.output_path("wifi_qr"), paths.output_path_large("wifi_qr")
+    url = "/api/apps/wifi_qr"
+    assert "error" in client.post(url + "/preview").json()
+    assert not any(p.exists() for p in outputs)
+
+    client.post(url + "/add")
+    assert client.post(url + "/preview").json()["preview"]
+    assert all(p.exists() for p in outputs)
+    client.post(url + "/disable")
+    assert not any(p.exists() for p in outputs)
+    for action in ("/preview", "/render"):
+        assert "error" in client.post(url + action).json()
+    render.run_app("wifi_qr", Settings(_env_file=None), AppDatabase(), {"wifi_qr"})
+    assert not any(p.exists() for p in outputs)
+
+    client.post(url + "/enable")
+    assert client.post(url + "/render").json()["enabled"]
+    assert all(p.exists() for p in outputs)
+    assert client.delete(url).status_code == 200
+    assert not any(p.exists() for p in outputs)
+
+
+def test_stale_metadata_cannot_enable_deleted_wifi(client):
+    from phoenix.db import AppDatabase
+
+    client.post("/api/apps/wifi_qr/add")
+    client.delete("/api/apps/wifi_qr")
+    assert client.put("/api/reorder", json={"order": ["wifi_qr"]}).status_code == 200
+    db = AppDatabase()
+    assert db.get("wifi_qr") is None
+    assert not db.upsert("wifi_qr", sort_order=-1).enabled
+    assert "error" in client.post("/api/apps/wifi_qr/preview").json()

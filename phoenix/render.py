@@ -191,7 +191,7 @@ def _record_health(
 
 
 def render_preview(name: str, settings: Settings) -> None:
-    """Render a preview of an app regardless of DB state."""
+    """Preview an app, respecting explicit opt-in for sensitive outputs."""
     with _render_lock(name):
         _render_preview(name, settings)
 
@@ -199,6 +199,8 @@ def render_preview(name: str, settings: Settings) -> None:
 def _render_preview(name: str, settings: Settings) -> None:
     app_db = AppDatabase()
     existing = app_db.get(name)
+    if name == "wifi_qr" and not (existing and existing.enabled):
+        raise ValueError("Enable wifi_qr before previewing guest credentials")
     if existing and existing.runtime == "live_matrix":
         from phoenix.db import DeviceDatabase
         from phoenix.procedural.matrix_rain import render_preview as render_matrix_preview
@@ -284,6 +286,18 @@ def run_app(
     device_enabled: set[str] | None = None,
 ) -> None:
     """Render a single app by name."""
+    if name == "wifi_qr":
+        # Serialize the opt-in check, output and health update with disable/delete.
+        with _render_lock(name):
+            if app_db.get(name) is not None:
+                _run_app(name, settings, app_db, set())
+    else:
+        _run_app(name, settings, app_db, device_enabled)
+
+
+def _run_app(
+    name: str, settings: Settings, app_db: AppDatabase, device_enabled: set[str] | None,
+) -> None:
     app = app_db.get(name)
     if app is None:
         raise ValueError(f"App '{name}' not found in database")
@@ -434,7 +448,10 @@ def _render_one(
         run_app(name, settings, app_db, device_enabled)
     except Exception as exc:
         logger.exception("[%s] Render failed", name)
-        _record_health(app_db, name, healthy=False, reason=str(exc), mark_updated=True)
+        # Wi-Fi health was recorded under the lock. A later upsert could
+        # recreate a deleted app with enabled=True.
+        if name != "wifi_qr":
+            _record_health(app_db, name, healthy=False, reason=str(exc), mark_updated=True)
 
 
 def run_all_apps(settings: Settings, app_db: AppDatabase) -> None:

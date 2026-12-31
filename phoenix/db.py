@@ -338,6 +338,9 @@ class AppDatabase:
             merged.update(kwargs)
             config = AppConfig(**merged)
         else:
+            # Reordering or editing metadata is not consent to share credentials.
+            if name == "wifi_qr":
+                kwargs.setdefault("enabled", False)
             config = AppConfig(name=name, **kwargs)
         self._replace(config)
         return config

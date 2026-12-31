@@ -243,6 +243,23 @@ Built-in Python apps include:
 - `weather_icons` — Current wttr.in conditions with pixel art, temperature, humidity and wind. In **Settings**, use the same location and metric/imperial choices as `wttrin` (default: San Francisco, metric). Both units share a 15-minute weather cache. A failed refresh leaves the last image intact; enable **skip if down** to hide it during outages.
 - `spotify` — Full-screen album art + song progress frame from Home Assistant `media_player` entities
 - `packages` — Conditional MQTT package delivery alert (automatically skips rotation when count is `0`)
+- `wifi_qr` — Scan to join a guest Wi-Fi network. Read the sharing warning below before configuring it.
+
+**Sharing guest Wi-Fi:** Set `PHOENIX_WIFI_SSID` and `PHOENIX_WIFI_PASSWORD` in the
+host environment or private `.env` for the dashboard and renderer, restart both,
+then add `wifi_qr` in **Apps**. Do not use **Custom settings** or CLI `-c`.
+`PHOENIX_WIFI_SECURITY` defaults to `WPA` (also WPA2); use `WEP` or explicitly
+`nopass` for an open network. Set `PHOENIX_WIFI_HIDDEN=true` for a hidden SSID.
+The code is generated locally. If the panel cannot fit the code and its four-module
+white border, use a larger panel or shorter guest credentials.
+
+**Treat the image like the password.** Anyone who can see the panel, dashboard
+preview, rendered files, screenshots or paired display copies can recover the
+credentials. Only configure this on trusted installations with a dedicated guest
+network. Bulk previews skip this app. Individual previews and scheduled renders
+require it to be enabled globally, even if a panel has it enabled. Globally
+disabling or deleting it removes the renders and local dashboard copies. Copies on other devices may
+remain. Rotate guest credentials to revoke access.
 
 `procedural_planet` and `pixel_planet` share a planet library under
 `phoenix/data/planets/`. A scheduled applet refresh can pick another saved

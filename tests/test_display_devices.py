@@ -241,3 +241,98 @@ def test_show_now_accepts_live_app_without_rendered_output(tmp_path, monkeypatch
     assert app is not None
     assert app.name == "nowplaying"
     assert app.runtime == "live_nowplaying"
+
+
+def test_wifi_disable_clears_only_wifi_frames_and_blocks_queued_render(tmp_path, monkeypatch):
+    from phoenix import paths, render
+    from phoenix.display import web
+    from phoenix.service import PhoenixService
+    from phoenix.settings import Settings
+
+    monkeypatch.setattr(paths, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(paths, "OUTPUTS_DIR", tmp_path / "outputs")
+    monkeypatch.setattr(web, "WEB_OUTPUT_DIR", tmp_path / "output")
+    monkeypatch.setattr(manager_mod, "DATA_DIR", tmp_path)
+    paths.ensure_dirs()
+    db = str(tmp_path / "test.db")
+    adb, ddb = AppDatabase(db), DeviceDatabase(db)
+    settings = Settings(_env_file=None)
+    svc = PhoenixService(settings, adb, ConfigDatabase(db))
+    svc.create_app("wifi_qr")
+    ddb.create("desk", "Desk", "wled")
+    ddb.set_app("desk", "wifi_qr", enabled=True)
+    dm = DisplayManager(FakeBackend(), app_db=adb, device_id="desk", device_db=ddb)
+    assert [a.name for a in dm._collect_active()] == ["wifi_qr"]
+    path = paths.output_path("wifi_qr")
+    path.write_bytes(b"qr")
+    dm._write_sentinels("wifi_qr", path)
+    paths.current_app_file("other").write_text("clock")
+    paths.current_display_file("other").write_bytes(b"clock")
+    for device in (None, "desk"):
+        assert paths.current_display_file(device).read_bytes() == b"qr"
+    svc.disable_app("wifi_qr")
+    assert dm._collect_active() == []
+    for device in (None, "desk"):
+        assert not paths.current_display_file(device).exists()
+        assert not paths.current_app_file(device).read_text()
+    assert paths.current_display_file("other").read_bytes() == b"clock"
+    svc.delete_app("wifi_qr")
+    render._render_one("wifi_qr", settings, adb, {"wifi_qr"})
+    assert adb.get("wifi_qr") is None
+    assert not path.exists()
+
+
+def test_mirror_clears_wifi_when_target_stops(tmp_path, monkeypatch):
+    from phoenix import paths
+
+    monkeypatch.setattr(paths, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(paths, "OUTPUTS_DIR", tmp_path)
+    monkeypatch.setattr(manager_mod, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(manager_mod, "MIRROR_SLICE", 0)
+    (tmp_path / "output").mkdir()
+    db = str(tmp_path / "test.db")
+    backend = FakeBackend()
+    dm = DisplayManager(backend, app_db=AppDatabase(db), config_db=ConfigDatabase(db),
+                        device_id="mirror", device_db=DeviceDatabase(db))
+    paths.current_app_file("desk").write_text("wifi_qr")
+    paths.output_path("wifi_qr").write_bytes(b"qr")
+    dm._mirror_tick("desk")
+    assert backend.shown == [(paths.output_path("wifi_qr"), 0)]
+    paths.output_path("wifi_qr").unlink()
+    paths.current_display_file("desk").write_bytes(b"stale")
+    dm._mirror_tick("desk")
+    assert len(backend.shown) == 1
+    assert backend.cleared == 1
+
+
+def test_live_web_slot_drops_wifi_preview_before_mirroring(tmp_path, monkeypatch):
+    from phoenix import paths
+    from phoenix.display import web
+    from phoenix.service import PhoenixService
+    from phoenix.settings import Settings
+
+    monkeypatch.setattr(paths, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(paths, "OUTPUTS_DIR", tmp_path / "outputs")
+    monkeypatch.setattr(web, "WEB_OUTPUT_DIR", tmp_path / "output")
+    monkeypatch.setattr(manager_mod, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(manager_mod, "MIRROR_SLICE", 0)
+    paths.ensure_dirs()
+    db = str(tmp_path / "test.db")
+    adb, ddb = AppDatabase(db), DeviceDatabase(db)
+    svc = PhoenixService(Settings(_env_file=None), adb, ConfigDatabase(db))
+    svc.create_app("wifi_qr")
+    desk = DisplayManager(web.WebDisplayBackend("desk"), adb, svc.config_db, "desk", ddb)
+    mirror = DisplayManager(FakeBackend(), adb, svc.config_db, "mirror", ddb)
+    path = paths.output_path("wifi_qr")
+    path.write_bytes(b"qr")
+    desk.backend.display_image(path, 0)
+    mirror._mirror_tick("desk")
+    assert len(mirror.backend.shown) == 1
+    desk._display_nowplaying_app("nowplaying", 0.001)
+    for device in (None, "desk"):
+        assert paths.current_app_file(device).read_text() == "nowplaying"
+        assert not paths.current_display_file(device).exists()
+    svc.disable_app("wifi_qr")
+    mirror._mirror_tick("desk")
+    assert len(mirror.backend.shown) == 1
+    assert mirror.backend.cleared == 1
