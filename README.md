@@ -258,8 +258,10 @@ preview, rendered files, screenshots or paired display copies can recover the
 credentials. Only configure this on trusted installations with a dedicated guest
 network. Bulk previews skip this app. Individual previews and scheduled renders
 require it to be enabled globally, even if a panel has it enabled. Globally
-disabling or deleting it removes the renders and local dashboard copies. Copies on other devices may
-remain. Rotate guest credentials to revoke access.
+disabling or deleting it removes the renders and local dashboard copies. Panels
+share a lock when updating previews so another panel cannot relabel a Wi-Fi
+image during cleanup. Copies on other devices may remain. Rotate guest
+credentials to revoke access.
 
 `procedural_planet` and `pixel_planet` share a planet library under
 `phoenix/data/planets/`. A scheduled applet refresh can pick another saved

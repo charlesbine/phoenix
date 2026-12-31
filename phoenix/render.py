@@ -127,6 +127,11 @@ def _render_lock(name: str) -> Iterator[None]:
         yield
 
 
+def preview_lock():
+    """Serialize shared dashboard frames and markers with Wi-Fi render and cleanup."""
+    return _render_lock("wifi_qr")
+
+
 def _output_signature(outputs: tuple[Path, Path]) -> str | None:
     try:
         stats = [path.stat() for path in outputs]
