@@ -44,9 +44,9 @@ class PhoenixService:
 
     def disable_app(self, name: str) -> AppConfig:
         if name == "wifi_qr":
-            from phoenix.render import _render_lock
+            from phoenix.render import preview_lock
 
-            with _render_lock(name):
+            with preview_lock():
                 app = self.app_db.upsert(name, enabled=False)
                 self._clear_wifi_outputs()
                 return app
@@ -54,9 +54,9 @@ class PhoenixService:
 
     def delete_app(self, name: str) -> None:
         if name == "wifi_qr":
-            from phoenix.render import _render_lock
+            from phoenix.render import preview_lock
 
-            with _render_lock(name):
+            with preview_lock():
                 self.app_db.delete(name)
                 self._clear_wifi_outputs()
                 return

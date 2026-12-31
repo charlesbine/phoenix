@@ -28,6 +28,7 @@ from phoenix.paths import (
     show_now_file,
 )
 from phoenix.procedural.matrix_rain import MatrixRain
+from phoenix.render import preview_lock
 from phoenix.settings import Settings, get_settings
 
 logger = logging.getLogger(__name__)
@@ -449,13 +450,14 @@ class DisplayManager:
         out = DATA_DIR / "output"
         try:
             out.mkdir(parents=True, exist_ok=True)
-            # A live app may never produce a frame (e.g. audio on web).
-            # Never relabel the previous app's image as a live preview.
-            (out / "current_display.webp").unlink(missing_ok=True)
-            (out / "current_app.txt").write_text(name)
-            if self.device_id:
-                current_display_file(self.device_id).unlink(missing_ok=True)
-                current_app_file(self.device_id).write_text(name)
+            with preview_lock():
+                # A live app may never produce a frame (e.g. audio on web).
+                # Never relabel the previous app's image as a live preview.
+                (out / "current_display.webp").unlink(missing_ok=True)
+                (out / "current_app.txt").write_text(name)
+                if self.device_id:
+                    current_display_file(self.device_id).unlink(missing_ok=True)
+                    current_app_file(self.device_id).write_text(name)
         except Exception:
             pass
 
@@ -467,9 +469,10 @@ class DisplayManager:
             img = Image.frombytes("RGB", (64, 64), frame)
             out = DATA_DIR / "output"
             out.mkdir(parents=True, exist_ok=True)
-            img.save(out / "current_display.webp", "WEBP")
-            if self.device_id:
-                img.save(current_display_file(self.device_id), "WEBP")
+            with preview_lock():
+                img.save(out / "current_display.webp", "WEBP")
+                if self.device_id:
+                    img.save(current_display_file(self.device_id), "WEBP")
         except Exception:
             pass
 
@@ -484,11 +487,12 @@ class DisplayManager:
             out = DATA_DIR / "output"
             out.mkdir(parents=True, exist_ok=True)
             img = Image.new("RGB", (64, 64), (0, 0, 0))
-            img.save(out / "current_display.webp", "WEBP")
-            (out / "current_app.txt").write_text("")
-            if self.device_id:
-                img.save(current_display_file(self.device_id), "WEBP")
-                current_app_file(self.device_id).write_text("")
+            with preview_lock():
+                img.save(out / "current_display.webp", "WEBP")
+                (out / "current_app.txt").write_text("")
+                if self.device_id:
+                    img.save(current_display_file(self.device_id), "WEBP")
+                    current_app_file(self.device_id).write_text("")
         except Exception:
             pass
 

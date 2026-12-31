@@ -336,3 +336,76 @@ def test_live_web_slot_drops_wifi_preview_before_mirroring(tmp_path, monkeypatch
     mirror._mirror_tick("desk")
     assert len(mirror.backend.shown) == 1
     assert mirror.backend.cleared == 1
+
+
+def test_other_panel_cannot_publish_wifi_between_frame_and_marker(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from fcntl import LOCK_NB
+    from threading import Event
+
+    from phoenix import paths, render
+    from phoenix.display import web
+    from phoenix.service import PhoenixService
+    from phoenix.settings import Settings
+
+    monkeypatch.setattr(paths, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(paths, "OUTPUTS_DIR", tmp_path / "outputs")
+    monkeypatch.setattr(web, "WEB_OUTPUT_DIR", tmp_path / "output")
+    paths.ensure_dirs()
+    db = str(tmp_path / "test.db")
+    svc = PhoenixService(Settings(_env_file=None), AppDatabase(db), ConfigDatabase(db))
+    svc.create_app("wifi_qr")
+    qr, clock = paths.output_path("wifi_qr"), paths.output_path("clock")
+    qr.write_bytes(b"synthetic-qr")
+    clock.write_bytes(b"clock")
+
+    # Pause the clock writer after copying the shared frame. The QR writer
+    # must encounter contention before it can replace that frame.
+    copied, attempted = Event(), Event()
+    copy, flock = web.shutil.copy, render.flock
+
+    def pause_clock(src, dst):
+        result = copy(src, dst)
+        if src == clock and dst == paths.current_display_file():
+            copied.set()
+            assert attempted.wait(5)
+        return result
+
+    def probe_lock(file, flags):
+        try:
+            flock(file, flags | LOCK_NB)
+        except BlockingIOError:
+            attempted.set()
+            flock(file, flags)
+
+    monkeypatch.setattr(web.shutil, "copy", pause_clock)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(web.record_display, "clock", clock, "wall")
+        assert copied.wait(5)
+        monkeypatch.setattr(render, "flock", probe_lock)
+        second = pool.submit(web.record_display, "wifi_qr", qr, "desk")
+        second.add_done_callback(lambda _: attempted.set())
+        first.result(timeout=10)
+        second.result(timeout=10)
+
+    svc.disable_app("wifi_qr")
+    assert not paths.current_display_file().exists()
+    assert not paths.current_display_file("desk").exists()
+    assert paths.current_display_file("wall").read_bytes() == b"clock"
+
+
+def test_mirror_cannot_relabel_a_new_wifi_frame(tmp_path, monkeypatch):
+    from phoenix import paths
+    from phoenix.display import web
+
+    monkeypatch.setattr(paths, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(paths, "OUTPUTS_DIR", tmp_path / "outputs")
+    monkeypatch.setattr(web, "WEB_OUTPUT_DIR", tmp_path / "output")
+    paths.ensure_dirs()
+    fallback = paths.current_display_file("desk")
+    qr = paths.output_path("wifi_qr")
+    qr.write_bytes(b"synthetic-qr")
+    web.record_display("wifi_qr", qr, "desk")
+    web.record_display("nowplaying", fallback, "mirror")
+    assert paths.current_app_file().read_text() == "wifi_qr"
+    assert not paths.current_display_file("mirror").exists()

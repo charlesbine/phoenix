@@ -3,12 +3,12 @@
 import logging
 import shutil
 import time
-from contextlib import nullcontext
 from pathlib import Path
 
 from PIL import Image
 
 from phoenix.paths import DATA_DIR, current_app_file, current_display_file
+from phoenix.render import preview_lock
 
 logger = logging.getLogger(__name__)
 
@@ -17,9 +17,13 @@ WEB_OUTPUT_DIR = DATA_DIR / "output"
 
 def record_display(name: str, path: Path, device_id: str | None) -> None:
     """Publish the preview and its marker together with respect to QR cleanup."""
-    from phoenix.render import _render_lock
-
-    with _render_lock(name) if name == "wifi_qr" else nullcontext():
+    with preview_lock():
+        # A mirror may have selected a live fallback just before its target
+        # switched to Wi-Fi. Never publish that QR under the old app name.
+        if path.parent == WEB_OUTPUT_DIR and path.stem.startswith("current_display__"):
+            target = path.stem.removeprefix("current_display__")
+            if current_app_file(target).read_text().strip() == "wifi_qr":
+                return
         large = path.with_suffix(".large.webp")
         src = large if large.exists() else path
         WEB_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -51,6 +55,7 @@ class WebDisplayBackend:
     def clear(self) -> None:
         try:
             img = Image.new("RGBA", (64, 64), color=(0, 0, 0, 0))
-            img.save(self.current_display, "WEBP")
+            with preview_lock():
+                img.save(self.current_display, "WEBP")
         except Exception:
             logger.exception("Error clearing web display")
